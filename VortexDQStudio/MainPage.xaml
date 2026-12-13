@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Page
+    x:Class="VortexDQStudio.MainPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:local="using:VortexDQStudio"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid Background="{StaticResource VortexPageBackgroundBrush}">
+        <ScrollViewer
+            x:Name="PageScrollViewer"
+            HorizontalScrollMode="Disabled"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <StackPanel
+                x:Name="PageContent"
+                HorizontalAlignment="Left"
+                MaxWidth="980"
+                Margin="32,28,32,40"
+                Spacing="16" />
+        </ScrollViewer>
+        <Grid
+            x:Name="StudioWorkspace"
+            Background="{StaticResource VortexWorkspaceBrush}"
+            Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="320" />
+            </Grid.ColumnDefinitions>
+            <ScrollViewer
+                Grid.Row="0"
+                Grid.RowSpan="2"
+                Grid.Column="1"
+                Margin="0,18,20,18"
+                HorizontalScrollMode="Disabled"
+                VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="StudioSidebar" Spacing="12" />
+            </ScrollViewer>
+            <Grid
+                x:Name="StudioPreviewSurface"
+                Grid.Row="0"
+                Margin="20,18,20,12"
+                Background="{StaticResource VortexPreviewSurfaceBrush}">
+                <Image
+                    x:Name="StudioPreviewImage"
+                    Stretch="Uniform"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Stretch"
+                    Visibility="Collapsed" />
+                <local:SceneCanvasEditor
+                    x:Name="StudioCanvasEditor"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed" />
+                <TextBlock
+                    x:Name="StudioPreviewPlaceholder"
+                    Text="Starting your live preview…"
+                    TextAlignment="Center"
+                    TextWrapping="Wrap"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Margin="32"
+                    FontSize="18"
+                    Foreground="{StaticResource VortexTextSecondaryBrush}"
+                    IsHitTestVisible="False" />
+                <Border
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Margin="16"
+                    Padding="11,7"
+                    Background="{StaticResource VortexCardBrush}"
+                    BorderBrush="{StaticResource VortexCardStrokeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Ellipse
+                            x:Name="StudioStateDot"
+                            Width="7"
+                            Height="7"
+                            Fill="{StaticResource VortexSuccessBrush}"
+                            VerticalAlignment="Center" />
+                        <TextBlock
+                            x:Name="StudioStateBadge"
+                            Text="Preview"
+                            FontSize="12"
+                            FontWeight="SemiBold"
+                            FontFamily="Segoe UI Variable Text"
+                            Foreground="{StaticResource VortexCyanBrush}" />
+                        <TextBlock
+                            x:Name="StudioProgramText"
+                            Text=""
+                            FontSize="12"
+                            Foreground="{StaticResource VortexTextSecondaryBrush}" />
+                    </StackPanel>
+                </Border>
+                <InfoBar
+                    x:Name="StudioInfoBar"
+                    HorizontalAlignment="Stretch"
+                    VerticalAlignment="Top"
+                    Margin="16,58,16,0"
+                    IsOpen="False"
+                    IsClosable="True" />
+                <Border
+                    x:Name="StudioMetricsPanel"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom"
+                    Margin="16"
+                    MaxWidth="520"
+                    Padding="12,9"
+                    Background="{StaticResource VortexCardBrush}"
+                    BorderBrush="{StaticResource VortexCardStrokeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10">
+                    <TextBlock
+                        x:Name="StudioMetricsText"
+                        Text="Live FFmpeg telemetry appears during streaming or recording."
+                        FontSize="12"
+                        TextWrapping="Wrap"
+                        Foreground="{StaticResource VortexTextSecondaryBrush}" />
+                </Border>
+            </Grid>
+            <Border
+                Grid.Row="1"
+                Margin="20,0,20,18"
+                Padding="12,6"
+                MinHeight="52"
+                Background="{StaticResource VortexCardBrush}"
+                BorderBrush="{StaticResource VortexCardStrokeBrush}"
+                BorderThickness="1"
+                CornerRadius="16">
+                <Grid>
+                    <ScrollViewer
+                        HorizontalScrollMode="Enabled"
+                        HorizontalScrollBarVisibility="Auto"
+                        VerticalScrollMode="Disabled"
+                        VerticalScrollBarVisibility="Disabled">
+                        <StackPanel
+                            x:Name="StudioActions"
+                            Orientation="Horizontal"
+                            Spacing="8"
+                            VerticalAlignment="Center" />
+                    </ScrollViewer>
+                    <TextBlock
+                        x:Name="StudioStatusText"
+                        Visibility="Collapsed" />
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Page>

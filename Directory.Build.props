@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <!--
+      The Git repository uses SHA-256 object IDs (the GitHub repository was created that way).
+      SourceLink only understands 40-character SHA-1 commit IDs and fails the build otherwise,
+      so source-control metadata is not embedded in the binaries.
+    -->
+    <EnableSourceLink>false</EnableSourceLink>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
+</Project>

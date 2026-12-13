@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "VortexDQStudio (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "VortexDQStudio (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

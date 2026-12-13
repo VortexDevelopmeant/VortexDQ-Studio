@@ -1,0 +1,16 @@
+{
+  "creators": [
+    {"name": "Creator 01", "srt_url": "", "width": 960, "height": 540, "fps": 15},
+    {"name": "Creator 02", "srt_url": "", "width": 960, "height": 540, "fps": 15},
+    {"name": "Creator 03", "srt_url": "", "width": 960, "height": 540, "fps": 15}
+  ],
+  "workspace": "Primary Broadcast",
+  "broadcast": {
+    "protocol": "srt"
+  },
+  "remote_sessions": {
+    "relay_endpoint": "wss://status.vortexdq.com/relay",
+    "client_id": "",
+    "target_client_id": ""
+  }
+}

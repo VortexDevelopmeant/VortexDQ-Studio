@@ -1,0 +1,40 @@
+# Build and package output
+.vs/
+**/bin/
+**/obj/
+**/AppPackages/
+**/TestResults/
+**/artifacts/
+
+# Python environments, bytecode, and test caches
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.py[cod]
+
+# Local settings and secrets
+.env
+.env.*
+!.env.example
+config.local.json
+config.local.yaml
+config.local.yml
+*.sqlite
+*.sqlite3
+*.db
+*.log
+logs/
+*.pem
+*.key
+*.pfx
+*.p12
+
+
+# Benchmark build output and logs
+bench/
+benchmark-results.jsonl
+*.binlog
+

@@ -1,0 +1,33 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageReference Include="YamlDotNet" Version="18.1.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="VortexDQStudio.Tests" />
+  </ItemGroup>
+
+  <!--
+    Application-owned OAuth client IDs (public identifiers, never secrets), set by the publisher:
+      dotnet build -p:VortexDQGoogleClientId=<id> -p:VortexDQTwitchClientId=<id> -p:VortexDQAccountServiceUrl=https://…
+  -->
+  <PropertyGroup>
+    <!-- The VortexDQ account service (website sign-in, relay tokens, media credentials). -->
+    <VortexDQAccountServiceUrl Condition="'$(VortexDQAccountServiceUrl)' == ''">https://vortexdq.com/</VortexDQAccountServiceUrl>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="VortexDQ.GoogleClientId" Value="$(VortexDQGoogleClientId)" />
+    <AssemblyMetadata Include="VortexDQ.TwitchClientId" Value="$(VortexDQTwitchClientId)" />
+    <AssemblyMetadata Include="VortexDQ.AccountServiceUrl" Value="$(VortexDQAccountServiceUrl)" />
+  </ItemGroup>
+
+</Project>

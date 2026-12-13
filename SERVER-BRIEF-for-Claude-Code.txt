@@ -1,0 +1,92 @@
+VORTEXDQ SERVER TASK  (brief for Claude Code running on the vortexdq.com server)
+================================================================================
+
+GOAL
+Make real VortexDQ accounts work end to end for VortexDQ Studio (the Windows app):
+  1. Website sign-in at https://vortexdq.com/signin, authenticated by the server.
+  2. The account relay (WebSocket) at wss://vortexdq.com/relay, tokens issued per account.
+  3. Guest cameras: the media server (MediaMTX, SRT on UDP 8890, srt.vortexdq.com) must
+     accept short-lived tokens issued by the account service, so a guest the host approves
+     can publish their camera and the host can read it.
+
+All server code already exists in the app's repository, in the folder
+  VortexDQStudio.AccountServer/      (ASP.NET Core 10, SQLite; no other database needed)
+The user will copy that folder (and this file) to the server. Read its Program.cs,
+WebSignIn.cs and Relay.cs before deploying. Reference docs are in docs/ACCOUNTS.md and
+docs/RELAY.md of the same repository.
+
+WHAT THE APP NOW EXPECTS (contract - do not change paths or JSON names)
+  Base URL: https://vortexdq.com/   (compiled into the app as the default account service)
+  GET  /signin?redirect_uri=http://127.0.0.1:PORT/&code_challenge=..&code_challenge_method=S256&state=..
+         HTML sign-in form. POST /signin checks email+password on the server and redirects to
+         redirect_uri?code=<one-time>&state=<same>. Only http loopback redirects are allowed.
+  POST /v1/sessions/exchange   {code, codeVerifier}        -> session (PKCE)
+  POST /v1/accounts, /v1/accounts/verify, /v1/sessions, /v1/sessions/refresh, ... (see ACCOUNTS.md)
+  POST /v1/relay/token (Bearer) {clientId}                 -> relay JWT for room u-<accountId>
+  POST /v1/relay/passes, /v1/relay/guest-token             -> invite flow for guests
+  GET  /relay  (WebSocket, Authorization: Bearer <relay token>)
+  POST /v1/media/credentials (Bearer) {streams:[{name, action:"publish"|"read"}]}
+         -> {srtHost, srtPort, room, credentials:[{name, action, token, expiresAt}]}
+         Names are prefixed with the caller's room (u-<accountId>-...). 12 h tokens.
+  POST /v1/media/auth   MediaMTX HTTP auth hook. Returns 200 if the SRT password/token is a
+         valid token for exactly that path and action, else 401.
+  The app builds SRT URLs like:
+    publish: srt://srt.vortexdq.com:8890?mode=caller&latency=200000&streamid=publish:<path>:any:<token>
+    read:    srt://srt.vortexdq.com:8890?mode=caller&latency=200000&streamid=read:<path>:any:<token>
+
+STEPS
+1. Install the .NET 10 SDK (or ASP.NET Core 10 runtime + publish elsewhere).
+2. Publish:   dotnet publish VortexDQStudio.AccountServer -c Release -o /opt/vortexdq-accounts
+3. Create a systemd service (user without login shell, WorkingDirectory /opt/vortexdq-accounts,
+   Restart=always) with these environment variables (put secrets in an EnvironmentFile with
+   mode 600, never in the repository):
+     ASPNETCORE_URLS=http://127.0.0.1:5080
+     ASPNETCORE_ENVIRONMENT=Production
+     Accounts__SigningKey=<base64 of 32 random bytes: openssl rand -base64 32>   (keep stable!)
+     Accounts__DatabasePath=/var/lib/vortexdq-accounts/accounts.sqlite3          (back it up)
+     Accounts__TrustForwardedHeaders=true
+     Accounts__Smtp__Host=...  Accounts__Smtp__Port=587  Accounts__Smtp__From=...
+     Accounts__Smtp__User=...  Accounts__Smtp__Password=...    (needed: sign-up emails a code)
+     Accounts__Media__SrtHost=srt.vortexdq.com
+     Accounts__Media__SrtPort=8890
+   Optional Google sign-in: Accounts__Google__ClientId / ClientSecret / PublicBaseUrl=https://vortexdq.com
+4. nginx for vortexdq.com: if the domain already serves a website, do NOT replace it. Proxy only
+   these locations to http://127.0.0.1:5080 :  /signin  /v1/  /relay  /healthz
+   For /relay pass the WebSocket upgrade (proxy_http_version 1.1; Upgrade/Connection headers;
+   proxy_read_timeout 120s). Set Host, X-Forwarded-For, X-Forwarded-Proto. Keep TLS as it is.
+   (A full nginx example is in docs/RELAY.md.) If Cloudflare proxies vortexdq.com, WebSockets
+   work; HTTPS must stay on.
+5. MediaMTX (the SRT server behind srt.vortexdq.com): switch authentication to the hook, e.g.
+     authMethod: http
+     authHTTPAddress: http://127.0.0.1:5080/v1/media/auth
+     authHTTPExclude: [{action: api}, {action: metrics}, {action: pprof}]
+   IMPORTANT: inspect the current MediaMTX config and the existing token issuer
+   (/opt/vortex-relay/mint_token.py) first. If existing streams/tokens must keep working, either
+   (a) extend /v1/media/auth (VortexDQStudio.AccountServer/Program.cs) to ALSO accept the legacy
+   tokens by calling the same validation mint_token.py uses, or (b) migrate them. Do not silently
+   break the user's current guests. Keep UDP 8890 open. Reload MediaMTX after the change.
+6. Keep wss://status.vortexdq.com/relay running as before (older app builds use it).
+
+VERIFY (report the results back to the user)
+  curl -s https://vortexdq.com/healthz                       -> {"status":"ok"}
+  curl -s https://vortexdq.com/v1/capabilities               -> {"google":..,"relay":true}
+  Open https://vortexdq.com/signin?redirect_uri=http%3A%2F%2F127.0.0.1%3A5999%2F&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=testtesttesttest
+       in a browser: the sign-in form must render (no 404, no framing allowed).
+  curl -s -o /dev/null -w "%{http_code}" -X POST https://vortexdq.com/v1/media/auth \
+       -H "Content-Type: application/json" -d '{"password":"bad","action":"publish","path":"x"}'   -> 401
+  After the user creates an account in VortexDQ Studio (Settings > Accounts > Create an account,
+  code arrives by email) and signs in: mint a publish token via the app (approve a guest) or with
+  the API, then test publish:
+    ffmpeg -re -f lavfi -i testsrc2=s=640x360:r=30 -c:v libx264 -tune zerolatency -f mpegts \
+      "srt://srt.vortexdq.com:8890?mode=caller&streamid=publish:<path>:any:<token>"
+  A wrong token must be refused.
+
+SECURITY NOTES
+  - Never log tokens, stream IDs with tokens, passwords or SRT URLs.
+  - The SigningKey signs access, relay and media tokens (each with its own derived key).
+    Rotating it signs everyone out and invalidates outstanding media tokens.
+  - Rate limits are per client IP; they need Accounts__TrustForwardedHeaders=true behind nginx.
+  - /signin sends X-Frame-Options: DENY and a strict CSP; keep nginx from stripping them.
+
+WHEN DONE, tell the user: the final base URL, whether MediaMTX now uses the hook (and how legacy
+tokens are handled), the SMTP status, and anything the Windows app must change.
