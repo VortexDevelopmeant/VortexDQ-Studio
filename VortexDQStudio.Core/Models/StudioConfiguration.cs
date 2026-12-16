@@ -5,7 +5,7 @@ namespace VortexDQStudio.Models;
 
 public sealed class StudioConfiguration
 {
-    private const int CurrentPerformanceProfileVersion = 4;
+    private const int CurrentPerformanceProfileVersion = 5;
 
     [JsonPropertyName("workspace")]
     public string Workspace { get; set; } = "Primary Broadcast";
@@ -142,6 +142,35 @@ public sealed class StudioConfiguration
             PerformanceProfileVersion = 4;
         }
 
+        if (PerformanceProfileVersion < 5)
+        {
+            // 4K60 at 40 Mb/s (the old default) needs ~50 Mb/s of steady upload and an encoder
+            // that composes and encodes 2160p60 in real time; on most connections YouTube viewers
+            // got constant buffering. Move untouched installs to 1080p60 at 12 Mb/s, YouTube's
+            // recommended 1080p60 setting.
+            if (Broadcast is not null
+                && Broadcast.Width == 3840
+                && Broadcast.Height == 2160
+                && Broadcast.Fps == 60
+                && Broadcast.VideoBitrateKbps == 40000)
+            {
+                Broadcast.Width = 1920;
+                Broadcast.Height = 1080;
+                Broadcast.Fps = 60;
+                Broadcast.VideoBitrateKbps = 12000;
+                Broadcast.QualityPreset = "high";
+            }
+
+            // 120 ms SRT latency is too little for publishing over the internet: lost packets
+            // cannot be resent in time and the stream stutters. 500 ms recovers them.
+            if (Broadcast is not null && Broadcast.SrtLatencyMilliseconds == 120)
+            {
+                Broadcast.SrtLatencyMilliseconds = 500;
+            }
+
+            PerformanceProfileVersion = 5;
+        }
+
         return true;
     }
 
@@ -246,7 +275,7 @@ public sealed class RecordingConfiguration
     public int Height { get; set; } = 1080;
 
     [JsonPropertyName("fps")]
-    public int Fps { get; set; } = 144;
+    public int Fps { get; set; } = 60;
 
     [JsonPropertyName("quality")]
     public int Quality { get; set; } = 18;
@@ -309,16 +338,16 @@ public sealed class BroadcastConfiguration
     public string StreamName { get; set; } = "";
 
     [JsonPropertyName("width")]
-    public int Width { get; set; } = 3840;
+    public int Width { get; set; } = 1920;
 
     [JsonPropertyName("height")]
-    public int Height { get; set; } = 2160;
+    public int Height { get; set; } = 1080;
 
     [JsonPropertyName("fps")]
     public int Fps { get; set; } = 60;
 
     [JsonPropertyName("video_bitrate_kbps")]
-    public int VideoBitrateKbps { get; set; } = 40000;
+    public int VideoBitrateKbps { get; set; } = 12000;
 
     [JsonPropertyName("additional_destinations")]
     public List<BroadcastDestinationConfiguration> AdditionalDestinations { get; set; } = [];
@@ -337,7 +366,14 @@ public sealed class BroadcastConfiguration
 
     /// <summary>"low", "balanced", "high", "best" or "custom".</summary>
     [JsonPropertyName("quality_preset")]
-    public string QualityPreset { get; set; } = "custom";
+    public string QualityPreset { get; set; } = "high";
+
+    /// <summary>
+    /// Before going live, measure the upload and lower the quality for that stream when it would
+    /// not fit (viewers get a smooth stream instead of a buffering one). Never raises it.
+    /// </summary>
+    [JsonPropertyName("match_quality_to_upload")]
+    public bool MatchQualityToUpload { get; set; } = true;
 
     /// <summary>Advanced: keep the stream encoder running while previewing so Go Live needs no hand-over.</summary>
     [JsonPropertyName("keep_encoder_ready")]
@@ -345,7 +381,7 @@ public sealed class BroadcastConfiguration
 
     /// <summary>SRT latency in milliseconds for publishing (Advanced).</summary>
     [JsonPropertyName("srt_latency_ms")]
-    public int SrtLatencyMilliseconds { get; set; } = 120;
+    public int SrtLatencyMilliseconds { get; set; } = 500;
 
     public void Validate()
     {
@@ -419,11 +455,21 @@ public sealed class BroadcastDestinationConfiguration
     [JsonPropertyName("name")]
     public string Name { get; set; } = "Platform";
 
+    /// <summary>A <see cref="VortexDQStudio.Studio.StreamingPlatforms"/> id ("youtube", "twitch", …, "custom").</summary>
+    [JsonPropertyName("platform")]
+    public string Platform { get; set; } = "custom";
+
+    /// <summary>Off: kept in the list but not streamed to.</summary>
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; } = true;
+
     public bool Validate() =>
         Guid.TryParseExact(Id, "N", out _)
         && !string.IsNullOrWhiteSpace(Name)
         && Name.Length <= 64
-        && !Name.Any(char.IsControl);
+        && !Name.Any(char.IsControl)
+        && Platform is { Length: > 0 and <= 32 }
+        && Platform.All(character => char.IsAsciiLetterOrDigit(character) || character == '-');
 }
 
 public sealed class CaptureConfiguration

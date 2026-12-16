@@ -197,7 +197,7 @@ public sealed class ComposerSceneTests
         Assert.Single(arguments, argument => argument.StartsWith("ddagrab", StringComparison.Ordinal) || argument == "gdigrab");
         Assert.Equal(2, arguments.Count(argument => argument == "h264_nvenc"));
         Assert.Contains("-r 120 -fps_mode cfr", text, StringComparison.Ordinal);
-        Assert.Contains("-rc cbr -b:v 40000k -maxrate 40000k -bufsize 80000k", text, StringComparison.Ordinal);
+        Assert.Contains("-rc cbr -b:v 40000k -maxrate 40000k -bufsize 40000k", text, StringComparison.Ordinal);
         Assert.Contains("-rc vbr -cq 16 -b:v 0", text, StringComparison.Ordinal);
         Assert.Equal(2, arguments.Count(argument => argument == "-forced-idr"));
         Assert.Contains("-g 240", text, StringComparison.Ordinal);

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$CertificateThumbprint
 )
 
@@ -46,6 +46,11 @@ $publishArguments = @(
     '-p:WindowsAppSDKSelfContained=true'
     '-p:WindowsAppSDKBootstrapInitialize=false'
     '-p:PublishSingleFile=false'
+    # Stamp the release version into the app itself: the auto-updater compares the feed's version
+    # with this, so an unstamped build (1.0.0.0) would be offered the same update forever.
+    "-p:Version=$appVersion"
+    "-p:AssemblyVersion=$appVersion"
+    "-p:FileVersion=$appVersion"
     "-p:PublishDir=$payloadDirectory\"
 )
 & dotnet @publishArguments

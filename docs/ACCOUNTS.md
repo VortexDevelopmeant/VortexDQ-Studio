@@ -1,158 +1,144 @@
 # Accounts and sign-in
 
-VortexDQ Studio has two separate kinds of sign-in:
+VortexDQ Studio uses **one account: your vortexdq.com account.** There is no separate Studio
+account to create. Whatever you sign in to the website with (Discord, Telegram, Google or email)
+is what you use in the app.
 
 | What | Purpose | Where the credential lives |
 | --- | --- | --- |
-| **VortexDQ account** (optional) | Your identity in VortexDQ: email + password, or Google | Refresh token in Windows Credential Manager (`VortexDQ Studio account`) |
+| **VortexDQ account** | Your identity: relay, guest invites, media-server credentials | Session in `%APPDATA%\VortexDQ Studio\session.bin`, encrypted with Windows DPAPI |
 | **YouTube / Twitch** | Read chat, create broadcasts, fetch stream keys | Each platform's refresh token in Windows Credential Manager |
 
-Signing in to VortexDQ (even with Google) never grants access to YouTube; the
-YouTube and Twitch authorizations ask only for the scopes they need, and you
-can revoke them independently.
+Signing in to VortexDQ never grants access to YouTube or Twitch. Those are authorized
+separately, each with only the permissions it needs.
 
-## VortexDQ account service
+## How sign-in works
 
-`VortexDQStudio.AccountServer` is a small ASP.NET Core service (SQLite storage)
-that the app talks to over HTTPS. The desktop app contains no secret for it:
-only the service's public URL.
+1. **Settings › Accounts › Sign in** opens the browser at
+   `https://vortexdq.com/agent09-api/api/v1/auth/authorize` with `client_id=vortexdq-studio`,
+   a PKCE S256 challenge, a random `state` and a `http://127.0.0.1:<port>/callback` redirect
+   (`VortexDQStudio/Auth/VortexDQLogin.cs`).
+2. If you are not signed in on vortexdq.com, the normal website sign-in appears. After it you
+   come back to the consent screen: *"VortexDQ Studio on your computer wants to sign in with
+   your VortexDQ account."* Select **Allow**.
+3. The website redirects to the app's loopback address with a one-time code. The app exchanges
+   it with the PKCE verifier at `/agent09-api/api/v1/auth/token` and keeps the access and
+   refresh tokens. It refreshes them automatically; **Sign out** revokes the session.
 
-What it does:
+Only loopback `http` redirects are accepted, and PKCE is mandatory, so an intercepted code is
+useless to anyone else.
 
-- **Create account** → a six-digit code is emailed (valid 30 minutes, burned
-  after 5 wrong attempts). Verifying requires the code *and* the password, so a
-  person who pre-registers someone else's email cannot take over the account.
-  Registering an unverified email again replaces the password and sends a new code.
-- **Sign in** with email + password (unverified accounts are refused with
-  `email_not_verified`). Unknown emails take the same time as wrong passwords.
-- **Sessions**: 15-minute HS256 access tokens and rotating refresh tokens. Reusing
-  an old refresh token revokes every session of that account (stolen-token
-  detection). **Sign out** revokes this device's refresh token; **Sign out on all
-  devices** revokes all of them.
-- **Forgot password** always answers the same way whether or not the email
-  exists; **reset** with the emailed code (valid 15 minutes) revokes every session.
-- **Continue with Google** (optional): OpenID Connect with PKCE. The Google
-  client secret stays on the server; the app gets back a one-time exchange code
-  on a `127.0.0.1` loopback redirect, which it swaps for a session. A verified
-  Google email links to an existing verified account; an *unverified*
-  pre-registration of the same email has its password removed when Google proves
-  ownership.
-- Passwords: at least 10 characters with letters and at least one non-letter,
-  hashed with PBKDF2-SHA256 (600,000 iterations). Auth endpoints are rate
-  limited per IP (default 20/minute).
+## The account service (`VortexDQStudio.AccountServer`)
 
-### Running it
+The website handles identity. The account service handles everything the app needs
+*because* you are signed in:
 
-Configuration uses the normal ASP.NET Core sources; environment variables use
-`__` as the separator (`Accounts__SigningKey`).
+- relay tokens for your studio and guest tokens for your invites ([RELAY.md](RELAY.md));
+- short-lived SRT publish/read tokens for the media server, and the MediaMTX auth hook;
+- the upload speed test used by **Match quality to my upload**.
 
-| Setting | Required | Meaning |
-| --- | --- | --- |
-| `Accounts:SigningKey` | yes | Base64 key, at least 32 random bytes, for access tokens. Keep it secret. |
-| `Accounts:DatabasePath` | no | SQLite file (default `accounts.sqlite3` next to the service). |
-| `Accounts:Issuer` | no | Token issuer (default `vortexdq-accounts`). |
-| `Accounts:Smtp:Host`, `Port` (587), `From`, `User`, `Password` | yes in production | Mail server for codes. |
-| `Accounts:Email:Mode` | no | `smtp` (default) or `outbox`. The outbox writes emails to files and is refused outside the Development environment unless `Accounts:Email:AllowOutbox=true`. |
-| `Accounts:Email:OutboxPath` | no | Outbox folder. |
-| `Accounts:Google:ClientId`, `ClientSecret`, `PublicBaseUrl` | no | All three enable Google sign-in. `PublicBaseUrl` is the service's public HTTPS origin. |
-| `Accounts:RateLimitPerMinute` | no | Per-IP limit for auth endpoints (default 20). |
+It accepts the **website's access tokens**. For each one it asks the website who the token
+belongs to (`GET /agent09-api/api/v1/users/me`, answer cached for 15 seconds, rejected tokens
+for 30 seconds) and links that website account to a record of its own by **website account ID
+only**. Email addresses are never used to link accounts, so one account can never take over
+another by using the same address.
 
-Generate a signing key:
+With `Accounts:LocalAccounts=false` (production) it creates no accounts of its own:
+`/v1/accounts`, `/v1/sessions`, `/v1/password`, `/v1/oauth` and `/signin` answer
+`410 use_vortexdq_account`. The local-account code remains for development and tests.
 
-```powershell
-[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-```
+### Production deployment (vortexdq.com)
 
-Local development (emails land in `.\outbox`, nothing is sent):
-
-```powershell
-$env:ASPNETCORE_ENVIRONMENT = "Development"
-$env:Accounts__SigningKey = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$env:Accounts__Email__Mode = "outbox"
-dotnet run --project .\VortexDQStudio.AccountServer\VortexDQStudio.AccountServer.csproj --urls http://127.0.0.1:5080
-```
-
-Then, in the app, open **Settings › Accounts** with Advanced Settings shown and
-set **Account service URL (Advanced)** to `http://127.0.0.1:5080` (plain HTTP is accepted only for
-loopback addresses). Read the verification code from the outbox file.
-
-Production: run it behind HTTPS (a reverse proxy that terminates TLS is fine),
-keep the SQLite file on persistent, backed-up storage, and give the service its
-signing key, SMTP and Google settings through environment variables or a secret
-store, never through the repository. The per-IP rate limit uses the connection's
-remote address; behind a proxy, configure ASP.NET Core forwarded headers so the
-limit applies to clients, not to the proxy.
-
-### Google sign-in setup (server)
-
-1. In Google Cloud Console create an OAuth client of type **Web application**.
-2. Add the authorized redirect URI `{PublicBaseUrl}/v1/oauth/google/callback`.
-3. Give the client ID and secret to the service (`Accounts:Google:*`). The app
-   shows **Continue with Google** only when the service reports Google as
-   available (`GET /v1/capabilities`).
-
-## Publisher build settings
-
-These are public identifiers compiled into the app; they are never secrets.
-
-| MSBuild property | Used for |
+| Piece | Where |
 | --- | --- |
-| `VortexDQAccountServiceUrl` | The default VortexDQ account service (HTTPS). |
-| `VortexDQGoogleClientId` | The app's own Google OAuth client for **YouTube** (type *Desktop app*; loopback redirect, PKCE, no client secret in the app). |
-| `VortexDQTwitchClientId` | The app's own Twitch application (public client, PKCE). |
+| Service | `vortexdq-accounts.service`, user `vxaccounts`, listens on `127.0.0.1:5080` |
+| Binaries | `/opt/vortexdq-accounts` (`dotnet publish VortexDQStudio.AccountServer -c Release -o /opt/vortexdq-accounts`) |
+| Settings and secrets | `/etc/vortexdq-accounts/accounts.env` (mode 640, never in the repository) |
+| Database | `/var/lib/vortexdq-accounts/accounts.sqlite3` (back it up) |
+| .NET | `/usr/share/dotnet` (ASP.NET Core 10) |
 
-```powershell
-dotnet build .\VortexDQStudio\VortexDQStudio.csproj -c Release -p:VortexDQAccountServiceUrl=https://accounts.example.com -p:VortexDQGoogleClientId=<id> -p:VortexDQTwitchClientId=<id>
-```
+nginx on `vortexdq.com` routes:
 
-Without them the corresponding buttons explain that the feature is not set up
-in this build; nothing pretends to work. Advanced Settings lets a developer
-override each value for testing.
+| Public path | Goes to |
+| --- | --- |
+| `/agent09-api/api/v1/relay/*`, `/agent09-api/api/v1/media/credentials` | the account service's `/v1/relay/*`, `/v1/media/credentials` (the paths the app calls) |
+| `/v1/*`, `/relay`, `/healthz` | the account service |
+| `/v1/speedtest` | the account service, without request buffering, up to 40 MB |
+| `/signin` and everything else | the website (Flask), unchanged |
+
+`wss://status.vortexdq.com/relay` picks the relay by token: tokens starting `v1.` (issued by
+`/opt/vortex-relay/mint_token.py`) go to the original relay, all others to the account
+service's relay. Old and new clients therefore both work on the same address.
+
+### Settings
+
+Configuration uses the normal ASP.NET Core sources; environment variables use `__` as the
+separator (`Accounts__SigningKey`).
+
+| Setting | Meaning |
+| --- | --- |
+| `Accounts:SigningKey` | **Required.** Base64, at least 32 random bytes. Signs relay and media tokens (each with its own derived key). Changing it signs every studio out of the relay and invalidates all media tokens. |
+| `Accounts:DatabasePath` | SQLite file. |
+| `Accounts:TrustForwardedHeaders` | `true` behind nginx, so rate limits apply per visitor. |
+| `Accounts:LocalAccounts` | `false` in production (website accounts only). |
+| `Accounts:Site:MeEndpoint` | The website's `/users/me` used to check website tokens, e.g. `http://127.0.0.1:5060/agent09-api/api/v1/users/me`. |
+| `Accounts:Site:HostHeader` | Host header for that request (`vortexdq.com`). |
+| `Accounts:Media:SrtHost`, `Accounts:Media:SrtPort` | The SRT address handed to the app: `srt.vortexdq.com`, `8890`. The hostname must be **DNS only (grey cloud)** in Cloudflare; the proxy does not carry SRT/UDP. |
+| `Accounts:Smtp:Host`, `Port`, `From`, `User`, `Password`, `EnableSsl` | Mail, only for the local-account mode. `EnableSsl=false` is accepted only for a mail server on the same machine. |
+| `Accounts:Google:*` | Only for the local-account mode. Google sign-in for Studio is the website's Google sign-in. |
+| `Accounts:RateLimitPerMinute`, `Accounts:RelayRateLimitPerMinute` | Per-address limits (default 20 and 60). |
+
+### MediaMTX
+
+MediaMTX keeps its HTTP auth hook at `/opt/vortex-media/auth.py` (`127.0.0.1:5076`). The hook
+checks `v1.` tokens itself, as before, and forwards every other token to the account service's
+`POST /v1/media/auth`, which allows it only for exactly the stream path and action it was issued
+for. Existing publish/read tokens keep working; new ones are 12-hour tokens for streams named
+`u-<account>-…`.
 
 ## API
 
-All bodies are JSON. Errors are `{ "code": "...", "message": "..." }`.
+All bodies are JSON. Errors are `{ "code": "...", "message": "..." }`. "Bearer" means the
+website access token (or, in local-account mode, the service's own).
 
 | Method and path | Body | Result |
 | --- | --- | --- |
-| `GET /healthz` | | 200 |
+| `GET /healthz` | | `{ status: "ok" }` |
 | `GET /v1/capabilities` | | `{ google, relay }` |
-| `POST /v1/accounts` | `{ email, password, displayName }` (name 1–64 characters) | 202, code emailed; 409 `account_exists` if already verified |
-| `POST /v1/accounts/verify` | `{ email, code, password }` | session |
-| `POST /v1/accounts/resend` | `{ email }` | 202 (same answer for any email) |
-| `POST /v1/sessions` | `{ email, password }` | session, or 401 `invalid_credentials` / 403 `email_not_verified` |
-| `POST /v1/sessions/refresh` | `{ refreshToken }` | new session (old token revoked) |
-| `POST /v1/sessions/revoke` | `{ refreshToken }` | 204 |
-| `POST /v1/sessions/revoke-all` | Bearer access token | 204 |
-| `POST /v1/password/forgot` | `{ email }` | 202 |
-| `POST /v1/password/reset` | `{ email, code, newPassword }` | 200, all sessions revoked |
-| `GET /v1/me` | Bearer access token | user |
-| `GET /v1/oauth/google/start?redirect_uri=&code_challenge=&code_challenge_method=S256` | | redirect to Google (loopback `http` redirect only) |
-| `GET /v1/oauth/google/callback` | | redirect to the app's loopback with `?code=` or `?error=` |
-| `POST /v1/sessions/exchange` | `{ code, codeVerifier }` | session |
+| `GET /v1/me` (bearer) | | user; rate limited |
 | `POST /v1/relay/token` (bearer) | `{ clientId }` | `{ token, expiresAt, room, clientId }`; 409 `client_id_taken` |
 | `POST /v1/relay/passes` (bearer) | `{ clientId, codeDigest, expiresAt }` | 204 |
 | `POST /v1/relay/passes/revoke` (bearer) | `{ codeDigest }` | 204 |
 | `POST /v1/relay/guest-token` | `{ code, clientId }` | `{ token, expiresAt, room, clientId }`; 404 `invite_invalid` |
+| `POST /v1/media/credentials` (bearer) | `{ streams: [{ name, action: "publish" \| "read" }] }` | `{ srtHost, srtPort, room, credentials: [{ name, action, token, expiresAt }] }` |
+| `POST /v1/media/auth` | MediaMTX auth request | 200 or 401 |
+| `POST /v1/speedtest` | any bytes (up to 40 MB) | `{ bytes, milliseconds }`; 6 per minute per address |
 | `GET /relay` (WebSocket) | `Authorization: Bearer <relay token>` | the relay, see [RELAY.md](RELAY.md) |
 
-A session is `{ accessToken, accessTokenExpiresAt, refreshToken, user }`.
+Local-account mode only: `POST /v1/accounts`, `/v1/accounts/verify`, `/v1/accounts/resend`,
+`/v1/sessions`, `/v1/sessions/refresh`, `/v1/sessions/revoke`, `/v1/sessions/revoke-all`,
+`/v1/sessions/exchange`, `/v1/password/forgot`, `/v1/password/reset`, `GET /signin`,
+`GET /v1/oauth/google/start`, `GET /v1/oauth/google/callback`.
 
-## What is tested and what is not
+## Publisher build settings
 
-`VortexDQStudio.Tests/Accounts/AccountServiceTests.cs` runs the real service
-in-process with a temporary database and the email outbox, and drives it with
-the app's `AccountClient`: registration and verification, pre-registration
-takeover attempts, refresh rotation and reuse revocation, password reset, code
-burn-out, validation, tampered tokens, and the full Google flow against a local
-fake Google (signed ID tokens, wrong audience, expiry and signature).
+Public identifiers compiled into the app; never secrets.
 
-Not verified here:
+| MSBuild property | Used for |
+| --- | --- |
+| `VortexDQGoogleClientId` | The app's own Google OAuth client for **YouTube** (type *Desktop app*; loopback redirect, PKCE, no client secret in the app). |
+| `VortexDQTwitchClientId` | The app's own Twitch application (public client, PKCE). |
 
-- No account service is deployed; the publisher must host one (with SMTP) and
-  build the app with its URL.
-- Google sign-in has not been run against Google itself, only the local fake.
-- YouTube and Twitch authorization depend on the publisher's client IDs and have
-  not been run against Google or Twitch in this work. Google's token endpoint may
-  require a Desktop client's (non-confidential) client secret; the app sends none.
-  If Google rejects the exchange, the error is shown as returned.
+## What is tested
+
+- `VortexDQStudio.Tests/Accounts` runs the service in-process (relay, invites, media tokens,
+  MediaMTX auth, local accounts).
+- On the production server (16 December 2026): a website-token flow against a second instance
+  with a stand-in `/users/me` (account linked by ID, relay token, invite, guest token, both
+  WebSocket connections, media credentials, media auth allow/deny); live routing of the app's
+  paths with invalid tokens (401, then 429 under load); host and guest exchanging join request
+  and approval through both `wss://vortexdq.com/relay` and `wss://status.vortexdq.com/relay`;
+  `v1.` tokens still reaching the original relay; SRT publish through `srt.vortexdq.com` allowed
+  with a valid token and refused with a wrong one.
+- Not yet tested: a real sign-in from the rebuilt app with a real website account (do this
+  first after installing 1.0.4.0).

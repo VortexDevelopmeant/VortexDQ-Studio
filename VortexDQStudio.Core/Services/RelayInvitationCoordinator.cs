@@ -1047,7 +1047,7 @@ public sealed record GuestMediaGrant(
     string? ReadUrl)
 {
     public string PublishUrl =>
-        $"srt://{SrtHost}:{SrtPort}?mode=caller&latency=200000&streamid={Uri.EscapeDataString($"publish:{StreamName}:any:{PublishToken}")}";
+        $"srt://{SrtHost}:{SrtPort}?mode=caller&latency=500000&streamid={Uri.EscapeDataString($"publish:{StreamName}:any:{PublishToken}")}";
 
     public override string ToString() => $"{DisplayName} ({StreamName})";
 }

@@ -264,12 +264,14 @@ public sealed class ConfigurationAndMediaTests
             var migrated = store.Load();
 
             Assert.Equal(60, migrated.Capture.PreviewFps);
-            Assert.Equal(3840, migrated.Broadcast.Width);
-            Assert.Equal(2160, migrated.Broadcast.Height);
+            // v1 moved 1080p144 to 4K60/40 Mb/s; v5 moves that (buffering on YouTube) to 1080p60/12 Mb/s.
+            Assert.Equal(1920, migrated.Broadcast.Width);
+            Assert.Equal(1080, migrated.Broadcast.Height);
             Assert.Equal(60, migrated.Broadcast.Fps);
-            Assert.Equal(40000, migrated.Broadcast.VideoBitrateKbps);
+            Assert.Equal(12000, migrated.Broadcast.VideoBitrateKbps);
+            Assert.Equal("high", migrated.Broadcast.QualityPreset);
             Assert.Equal(60, migrated.Recording.Fps);
-            Assert.Equal(4, migrated.PerformanceProfileVersion);
+            Assert.Equal(5, migrated.PerformanceProfileVersion);
 
             migrated.Broadcast.Width = 1920;
             migrated.Broadcast.Height = 1080;
@@ -312,7 +314,7 @@ public sealed class ConfigurationAndMediaTests
             Assert.Equal(720, migrated.Capture.PreviewHeight);
             Assert.Equal(30, migrated.Capture.PreviewFps);
             Assert.Equal(5, migrated.Capture.PreviewJpegQuality);
-            Assert.Equal(4, migrated.PerformanceProfileVersion);
+            Assert.Equal(5, migrated.PerformanceProfileVersion);
         }
         finally
         {
@@ -331,9 +333,29 @@ public sealed class ConfigurationAndMediaTests
         Assert.Equal(1280, configuration.Capture.PreviewWidth);
         Assert.Equal(720, configuration.Capture.PreviewHeight);
         Assert.Equal(30, configuration.Capture.PreviewFps);
-        Assert.Equal(3840, configuration.Broadcast.Width);
-        Assert.Equal(2160, configuration.Broadcast.Height);
+        Assert.Equal(1920, configuration.Broadcast.Width);
+        Assert.Equal(1080, configuration.Broadcast.Height);
         Assert.Equal(60, configuration.Broadcast.Fps);
+        Assert.Equal(12000, configuration.Broadcast.VideoBitrateKbps);
+    }
+
+    [Fact]
+    public void Version5MovesTheOld4KDefaultButKeepsHandPickedProfiles()
+    {
+        var old4K = CreateConfiguration();
+        old4K.PerformanceProfileVersion = 4;
+        old4K.Broadcast.Width = 3840; old4K.Broadcast.Height = 2160; old4K.Broadcast.Fps = 60; old4K.Broadcast.VideoBitrateKbps = 40000;
+        old4K.Broadcast.SrtLatencyMilliseconds = 120;
+        Assert.True(old4K.MigratePerformanceDefaults());
+        Assert.Equal((1920, 1080, 60, 12000), (old4K.Broadcast.Width, old4K.Broadcast.Height, old4K.Broadcast.Fps, old4K.Broadcast.VideoBitrateKbps));
+        Assert.Equal(500, old4K.Broadcast.SrtLatencyMilliseconds);
+
+        var chosen = CreateConfiguration();
+        chosen.PerformanceProfileVersion = 4;
+        chosen.Broadcast.Width = 2560; chosen.Broadcast.Height = 1440; chosen.Broadcast.Fps = 60; chosen.Broadcast.VideoBitrateKbps = 24000;
+        chosen.Broadcast.SrtLatencyMilliseconds = 800;
+        chosen.MigratePerformanceDefaults();
+        Assert.Equal((2560, 24000, 800), (chosen.Broadcast.Width, chosen.Broadcast.VideoBitrateKbps, chosen.Broadcast.SrtLatencyMilliseconds));
     }
 
     [Fact]

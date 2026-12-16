@@ -59,44 +59,6 @@ public partial class App : Application
 
     public static TwitchStreamingService TwitchStreaming { get; } = new(Credentials);
 
-    /// <summary>The VortexDQ account client; null when this build has no account service configured.</summary>
-    public static VortexDQStudio.Accounts.AccountClient? Account { get; private set; }
-
-    /// <summary>(Re)creates the account client for the configured service URL.</summary>
-    internal static void ConfigureAccountService()
-    {
-        var service = VortexDQStudio.Accounts.OAuthClients.AccountService(Configuration?.Accounts.AccountServiceUrl);
-        if (Account is not null && service is not null && Account.ServiceUrl == service)
-        {
-            return;
-        }
-
-        Account?.Dispose();
-        Account = service is null ? null : new VortexDQStudio.Accounts.AccountClient(service, Credentials);
-    }
-
-    /// <summary>Restores the saved session in the background. Offline is not an error: the session stays saved.</summary>
-    private static async Task RestoreAccountAsync()
-    {
-        var email = Configuration?.Accounts.SignedInEmail;
-        if (Account is null || string.IsNullOrWhiteSpace(email))
-        {
-            return;
-        }
-
-        try
-        {
-            if (await Account.RestoreAsync(email).ConfigureAwait(false) is null)
-            {
-                WriteDebugLog("account: the saved session has ended; sign in again");
-            }
-        }
-        catch (VortexDQStudio.Accounts.AccountException exception)
-        {
-            WriteDebugLog($"account: could not restore the session ({exception.Code})");
-        }
-    }
-
     /// <summary>The one-click VortexDQ account login (OAuth "Allow" on vortexdq.com; stays signed in).</summary>
     public static VortexDQ.Studio.Auth.VortexDQLogin Login { get; } = new();
 
@@ -120,7 +82,7 @@ public partial class App : Application
             var media = await account.GetMediaCredentialsAsync([(stream, "publish"), (stream, "read")], cancellationToken);
             var publish = media.Credentials.First(credential => credential.Action == "publish");
             var read = media.Credentials.First(credential => credential.Action == "read");
-            var readUrl = $"srt://{media.SrtHost}:{media.SrtPort}?mode=caller&latency=200000&streamid={Uri.EscapeDataString($"read:{read.Name}:any:{read.Token}")}";
+            var readUrl = $"srt://{media.SrtHost}:{media.SrtPort}?mode=caller&latency=500000&streamid={Uri.EscapeDataString($"read:{read.Name}:any:{read.Token}")}";
             return new GuestMediaGrant(request.ClientId, request.DisplayName, media.SrtHost, media.SrtPort, publish.Name, publish.Token, readUrl);
         };
 
@@ -372,8 +334,6 @@ public partial class App : Application
 
         if (Configuration is not null)
         {
-            ConfigureAccountService();
-            _ = RestoreAccountAsync();
         }
 
         reportStatus(

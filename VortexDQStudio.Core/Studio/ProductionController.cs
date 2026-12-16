@@ -147,6 +147,12 @@ public sealed class ProductionController : IAsyncDisposable
 
     public Task StopPreviewAsync() => Engine.StopAsync();
 
+    /// <summary>
+    /// A stream quality used instead of the saved one for the current broadcast (set when the
+    /// upload cannot carry the saved quality). Never written to the configuration file.
+    /// </summary>
+    public QualityPreset? StreamQualityOverride { get; set; }
+
     /// <summary>Re-reads the configuration: devices, guests, quality, mixer, director preferences.</summary>
     public async Task ApplyConfigurationAsync(CancellationToken cancellationToken = default)
     {
@@ -265,6 +271,20 @@ public sealed class ProductionController : IAsyncDisposable
 
         var preview = new PreviewSpec(capture.PreviewWidth, capture.PreviewHeight, previewFps);
         var broadcast = configuration.Broadcast;
+        if (StreamQualityOverride is { } stream)
+        {
+            broadcast = new BroadcastConfiguration
+            {
+                Platform = broadcast.Platform,
+                ChatOverlayEnabled = broadcast.ChatOverlayEnabled,
+                KeepEncoderReady = broadcast.KeepEncoderReady,
+                Width = stream.Width,
+                Height = stream.Height,
+                Fps = stream.Fps,
+                VideoBitrateKbps = stream.BitrateKbps,
+            };
+        }
+
         // YouTube and Twitch ingest at most 60 fps. Encoding more only overloads the encoder
         // (1440p240 ran at 0.8x real time with NVENC at 95%) and the extra frames are discarded.
         var streamFps = broadcast.Platform is "youtube" or "twitch" ? Math.Min(broadcast.Fps, 60) : broadcast.Fps;

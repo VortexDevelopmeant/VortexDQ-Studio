@@ -64,13 +64,15 @@ public static class SourceArguments
     public static ProcessStartInfo GuestFeed(string executable, string url, int width, int height, string? audioPipe)
     {
         var startInfo = Create(executable);
-        Add(startInfo, "-fflags", "nobuffer", "-flags", "low_delay", "-i", url,
+        // discardcorrupt: a packet SRT could not recover is dropped rather than decoded into a
+        // grey/smeared flash ("pop"); the next keyframe (1 s) repairs the picture.
+        Add(startInfo, "-fflags", "nobuffer+discardcorrupt", "-flags", "low_delay", "-i", url,
             "-map", "0:v:0",
             "-vf", $"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1",
             "-fps_mode", "passthrough", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1");
         if (audioPipe is not null)
         {
-            Add(startInfo, "-map", "0:a:0?", "-ac", "2", "-ar", "48000", "-flush_packets", "1", "-f", "s16le", "-y", audioPipe);
+            Add(startInfo, "-map", "0:a:0?", "-af", "aresample=async=1", "-ac", "2", "-ar", "48000", "-flush_packets", "1", "-f", "s16le", "-y", audioPipe);
         }
 
         return startInfo;

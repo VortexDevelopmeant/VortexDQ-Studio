@@ -16,10 +16,10 @@ public static class QualityPresets
 
     public static IReadOnlyList<QualityPreset> Streaming { get; } =
     [
-        new("low", "Low", "720p at 30 fps · 3 Mb/s. For slow uploads.", 1280, 720, 30, 3000, 0),
-        new("balanced", "Balanced", "1080p at 30 fps · 6 Mb/s. Works on every platform.", 1920, 1080, 30, 6000, 0),
-        new("high", "High", "1080p at 60 fps · 9 Mb/s. Smooth games; needs about 12 Mb/s upload.", 1920, 1080, 60, 9000, 0),
-        new("best", "Best", "1440p at 60 fps · 18 Mb/s. YouTube; needs about 25 Mb/s upload.", 2560, 1440, 60, 18000, 0),
+        new("low", "Low", "720p at 30 fps · 4 Mb/s. For slow uploads (needs about 6 Mb/s).", 1280, 720, 30, 4000, 0),
+        new("balanced", "Balanced", "1080p at 30 fps · 6 Mb/s. Works on every platform, including Twitch (needs about 8 Mb/s).", 1920, 1080, 30, 6000, 0),
+        new("high", "High", "1080p at 60 fps · 12 Mb/s. YouTube's recommended 1080p60; needs about 16 Mb/s upload.", 1920, 1080, 60, 12000, 0),
+        new("best", "Best", "1440p at 60 fps · 24 Mb/s. YouTube only; needs about 30 Mb/s upload.", 2560, 1440, 60, 24000, 0),
     ];
 
     public static IReadOnlyList<QualityPreset> Recording { get; } =
@@ -49,6 +49,33 @@ public static class QualityPresets
     public static string DetectPreview(CaptureConfiguration capture) =>
         Preview.FirstOrDefault(preset => preset.Width == capture.PreviewWidth && preset.Height == capture.PreviewHeight
             && preset.Fps == capture.PreviewFps)?.Id ?? Custom;
+
+    /// <summary>
+    /// Upload a stream needs per platform: video + 160 kb/s audio, plus 35% headroom for
+    /// container overhead, retransmits and everything else on the line.
+    /// </summary>
+    public static int RequiredUploadKbps(int videoBitrateKbps, int platforms) =>
+        (int)Math.Ceiling((videoBitrateKbps + 160) * 1.35 * Math.Max(1, platforms));
+
+    /// <summary>
+    /// The best streaming preset that fits the measured upload for this many platforms, or null
+    /// when the current settings already fit. Never picks more than the creator chose. When even
+    /// Low does not fit, Low is returned (the stream will still struggle; the caller should say so).
+    /// </summary>
+    public static QualityPreset? FitToUpload(BroadcastConfiguration broadcast, int uploadKbps, int platforms)
+    {
+        if (RequiredUploadKbps(broadcast.VideoBitrateKbps, platforms) <= uploadKbps)
+        {
+            return null;
+        }
+
+        return Streaming
+            .Where(preset => preset.BitrateKbps < broadcast.VideoBitrateKbps)
+            .Where(preset => preset.Height <= broadcast.Height && preset.Fps <= Math.Max(broadcast.Fps, 30))
+            .OrderByDescending(preset => preset.BitrateKbps)
+            .FirstOrDefault(preset => RequiredUploadKbps(preset.BitrateKbps, platforms) <= uploadKbps)
+            ?? Streaming[0];
+    }
 
     public static void ApplyStreaming(BroadcastConfiguration broadcast, string id)
     {
