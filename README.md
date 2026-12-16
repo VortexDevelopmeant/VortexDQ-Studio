@@ -34,6 +34,7 @@ To build the x64 Store installer, place the app's square profile artwork at
 .\VortexDQStudio\Installer\BuildStoreInstaller.ps1
 ```
 
+
 The installer is written to
 `VortexDQStudio\bin\Release\StoreInstaller\VortexDQStudioSetup-1.0.0.0-x64.exe`.
 It bundles the application executable and the .NET and Windows App SDK runtimes.
