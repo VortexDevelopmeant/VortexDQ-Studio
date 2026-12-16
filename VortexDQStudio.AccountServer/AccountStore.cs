@@ -30,6 +30,8 @@ public sealed class AccountStore
                 digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, code_challenge TEXT NOT NULL, expires_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS relay_clients (
                 client_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, created_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS site_links (
+                site_id TEXT PRIMARY KEY, user_id TEXT NOT NULL UNIQUE, linked_at INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS relay_passes (
                 code_digest TEXT PRIMARY KEY, user_id TEXT NOT NULL, room TEXT NOT NULL, host_client_id TEXT NOT NULL,
                 expires_at INTEGER NOT NULL, guest_client_id TEXT NULL, redeemed_at INTEGER NULL);
@@ -149,6 +151,51 @@ public sealed class AccountStore
             ("$id", user.Id), ("$email", email), ("$name", displayName), ("$hash", (object?)passwordHash ?? DBNull.Value),
             ("$verified", verified ? 1 : 0), ("$google", (object?)googleSubject ?? DBNull.Value), ("$now", now.ToUnixTimeSeconds()));
         return user;
+    }
+
+    /// <summary>
+    /// The local record for a vortexdq.com website account (one account for the site and the
+    /// app). Created on first use and kept in step with the website's email and display name.
+    /// </summary>
+    public UserRecord LinkSiteAccount(string siteId, string email, string displayName, DateTimeOffset now)
+    {
+        email = string.IsNullOrWhiteSpace(email) ? $"site-{siteId}@accounts.vortexdq.invalid" : email.Trim();
+        displayName = string.IsNullOrWhiteSpace(displayName) ? email.Split('@')[0] : displayName.Trim();
+        if (displayName.Length > 64) displayName = displayName[..64];
+        lock (_sync)
+        {
+            using var connection = Open();
+            using var read = connection.CreateCommand();
+            read.CommandText = "SELECT user_id FROM site_links WHERE site_id = $s";
+            read.Parameters.AddWithValue("$s", siteId);
+            if (read.ExecuteScalar() is string linkedId && FindById(linkedId) is { } linked)
+            {
+                if (linked.DisplayName != displayName)
+                {
+                    Execute(connection, "UPDATE users SET display_name = $n WHERE id = $id", ("$n", displayName), ("$id", linked.Id));
+                }
+
+                if (!string.Equals(linked.Email, email, StringComparison.OrdinalIgnoreCase) && FindByEmail(email) is null)
+                {
+                    Execute(connection, "UPDATE users SET email = $e WHERE id = $id", ("$e", email), ("$id", linked.Id));
+                }
+
+                return FindById(linked.Id)!;
+            }
+
+            // Never adopt an existing record just because the address matches: neither side has
+            // proven the other owns it, so that would let one account take over another. A taken
+            // address gets a placeholder; the website account is identified by its id alone.
+            if (FindByEmail(email) is not null)
+            {
+                email = $"site-{siteId}@accounts.vortexdq.invalid";
+            }
+
+            var user = Create(email, displayName, null, true, null, now);
+            Execute(connection, "INSERT OR REPLACE INTO site_links (site_id, user_id, linked_at) VALUES ($s, $u, $n)",
+                ("$s", siteId), ("$u", user.Id), ("$n", now.ToUnixTimeSeconds()));
+            return user;
+        }
     }
 
     public void MarkVerified(string userId) => Run("UPDATE users SET email_verified = 1 WHERE id = $id", ("$id", userId));

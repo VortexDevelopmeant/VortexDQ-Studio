@@ -440,9 +440,12 @@ public sealed partial class MainPage
             return;
         }
 
+        // Collected during Go Live and shown after it, so "Connecting…" cannot cover them.
+        var targetWarnings = new List<string>();
+        var broadcastStarted = false;
         await RunStudioOperationAsync(async () =>
         {
-            var targets = await BuildBroadcastTargetsAsync(App.Configuration!);
+            var targets = await BuildBroadcastTargetsAsync(App.Configuration!, targetWarnings);
             if (!production.Engine.IsRunning)
             {
                 await EnsureDevicesSelectedAsync();
@@ -453,8 +456,11 @@ public sealed partial class MainPage
             App.ChatOverlay.SetRelayMessages(App.RelayInvitations.ChatMessages.Select(message =>
                 new BroadcastChatLine(message.SenderName, message.Text, message.SentAt)));
             await FfmpegService.ValidateVideoEncoderAsync(App.Configuration!.Capture.VideoEncoder);
+            await MatchQualityToUploadAsync(production, targets.Count, targetWarnings);
             await production.Engine.StartBroadcastAsync(targets);
+            broadcastStarted = true;
             App.EventStore?.Record("info", $"Started broadcast to {string.Join(", ", targets.Select(target => target.Name))}");
+
             if (App.Configuration.Recording.AutoRecordWithStream && !production.Engine.IsRecording)
             {
                 await production.Engine.StartRecordingAsync($"VortexDQ-{DateTime.Now:yyyyMMdd-HHmmss}");
@@ -468,10 +474,65 @@ public sealed partial class MainPage
                 catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException
                     or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
                 {
-                    ShowStudioMessage($"Streaming, but YouTube chat could not connect: {exception.Message}", InfoBarSeverity.Warning);
+                    targetWarnings.Add($"YouTube chat could not connect: {exception.Message}");
                 }
             }
         }, "Connecting to your destinations…");
+
+        if (broadcastStarted && targetWarnings.Count > 0)
+        {
+            ShowStudioMessage("Live, with notes: " + string.Join(" ", targetWarnings), InfoBarSeverity.Warning);
+        }
+    }
+
+    /// <summary>
+    /// Measures the upload and, when the chosen quality would not fit once per platform, lowers it
+    /// for this stream to the best preset that does (a smooth 1080p beats a buffering 1440p).
+    /// The saved choice is untouched; the next Go Live starts from it again.
+    /// </summary>
+    private async Task MatchQualityToUploadAsync(ProductionController production, int platforms, List<string> notes)
+    {
+        var broadcast = App.Configuration!.Broadcast;
+        if (production.StreamQualityOverride is not null && !production.Engine.IsBroadcasting)
+        {
+            // A fresh Go Live starts from the saved quality again.
+            production.StreamQualityOverride = null;
+            await production.ApplyConfigurationAsync();
+        }
+
+        if (!broadcast.MatchQualityToUpload || production.Engine.IsBroadcasting)
+        {
+            return;
+        }
+
+        int uploadKbps;
+        try
+        {
+            ShowStudioMessage("Checking your upload speed…", InfoBarSeverity.Informational);
+            uploadKbps = await UploadSpeedTest.MeasureAsync();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or OperationCanceledException or IOException)
+        {
+            notes.Add("Your upload speed could not be measured, so the stream uses your chosen quality.");
+            return;
+        }
+
+        var measured = $"{uploadKbps / 1000.0:0.#} Mb/s";
+        if (QualityPresets.FitToUpload(broadcast, uploadKbps, platforms) is not { } preset)
+        {
+            App.EventStore?.Record("info", $"Upload {measured}: chosen quality fits {platforms} platform(s).");
+            return;
+        }
+
+        var before = $"{broadcast.Height}p{broadcast.Fps} at {broadcast.VideoBitrateKbps / 1000.0:0.#} Mb/s";
+        production.StreamQualityOverride = preset;
+        await production.ApplyConfigurationAsync();
+        var platformText = platforms == 1 ? "1 platform" : $"{platforms} platforms";
+        notes.Add($"Your upload is {measured}, too little for {before} to {platformText}, so this stream uses {preset.Label} ({preset.Height}p{preset.Fps}) to stay smooth for viewers.");
+        if (QualityPresets.RequiredUploadKbps(preset.BitrateKbps, platforms) > uploadKbps)
+        {
+            notes.Add("Even that is more than your upload can carry: stream to fewer platforms at once.");
+        }
     }
 
     private async Task ToggleRecordingAsync()
@@ -556,6 +617,23 @@ public sealed partial class MainPage
     {
         if (Production is not { } production)
         {
+            // No streaming engine yet (FFmpeg missing): still remember the choice and show it.
+            var configuration = App.Configuration!;
+            if (configuration.Scenes.FirstOrDefault(scene => string.Equals(scene.Name, name, StringComparison.OrdinalIgnoreCase)) is { } chosen)
+            {
+                configuration.ActiveSceneName = chosen.Name;
+                try
+                {
+                    App.ConfigurationStore!.Save(configuration);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    ShowStudioMessage(exception.Message, InfoBarSeverity.Error);
+                }
+
+                RenderSceneList();
+            }
+
             return;
         }
 
@@ -655,6 +733,11 @@ public sealed partial class MainPage
             configuration.Validate();
             App.ConfigurationStore!.Save(configuration);
             RenderSceneList();
+            if (Production is { Engine.IsRunning: true } production && production.Mode == DirectingMode.Manual)
+            {
+                // The scene on air was renamed: put it back on air under its new name.
+                production.SelectScene(name);
+            }
         }
         catch (Exception exception) when (exception is InvalidDataException or IOException or UnauthorizedAccessException)
         {
@@ -691,6 +774,13 @@ public sealed partial class MainPage
         var index = configuration.Scenes.IndexOf(scene);
         configuration.Scenes.Remove(scene);
         var next = configuration.Scenes[Math.Min(index, configuration.Scenes.Count - 1)];
+        var previousFallback = configuration.Director.FallbackScene;
+        if (string.Equals(previousFallback, scene.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            // The AutoDirector must not keep falling back to a scene that no longer exists.
+            configuration.Director.FallbackScene = "";
+        }
+
         try
         {
             configuration.ActiveSceneName = next.Name;
@@ -702,6 +792,7 @@ public sealed partial class MainPage
         {
             configuration.Scenes.Insert(index, scene);
             configuration.ActiveSceneName = scene.Name;
+            configuration.Director.FallbackScene = previousFallback;
             ShowStudioMessage(exception.Message, InfoBarSeverity.Error);
         }
     }
@@ -846,7 +937,7 @@ public sealed partial class MainPage
     }
 
     /// <summary>Destinations from the saved stream setup (keys come from Windows Credential Manager).</summary>
-    private static async Task<List<BroadcastTarget>> BuildBroadcastTargetsAsync(StudioConfiguration configuration)
+    private static async Task<List<BroadcastTarget>> BuildBroadcastTargetsAsync(StudioConfiguration configuration, List<string> warnings)
     {
         var broadcast = configuration.Broadcast;
         broadcast.Validate();
@@ -872,6 +963,11 @@ public sealed partial class MainPage
                 targets.Add(new BroadcastTarget("primary", "VortexDQ media server", "srt",
                     PublishTargets.BuildSrtUrl(media.SrtHost, media.SrtPort, credential.Name, credential.Token, broadcast.SrtLatencyMilliseconds), platform));
             }
+            else if (broadcast.AdditionalDestinations.Any(destination => destination.Enabled))
+            {
+                // Multistream still goes ahead; only the VortexDQ media server is left out.
+                warnings.Add("Not sending to the VortexDQ media server: sign in under Settings › Accounts to include it. Your other platforms are live.");
+            }
             else
             {
                 throw new InvalidOperationException("Sign in to your VortexDQ account (Settings › Accounts) and the media server is filled in for you, or enter it in Settings › Streaming.");
@@ -896,16 +992,34 @@ public sealed partial class MainPage
             targets.Add(new BroadcastTarget("primary", name, broadcast.Protocol, PublishTargets.BuildRtmpUrl(broadcast.Protocol, server, key), platform));
         }
 
-        foreach (var destination in broadcast.AdditionalDestinations)
+        foreach (var destination in broadcast.AdditionalDestinations.Where(destination => destination.Enabled))
         {
+            // One unfinished platform never blocks the others: it is skipped with a note.
             var url = App.Credentials.Get("VortexDQ Studio Multistream URLs", GetMultistreamCredentialAccount(destination.Id));
-            if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("rtmp" or "rtmps"))
+            try
             {
-                throw new InvalidOperationException($"Add a valid RTMP(S) publish URL for {destination.Name} in Settings › Streaming.");
+                url = PublishTargets.ValidatePublishUrl(url ?? "");
+            }
+            catch (ArgumentException)
+            {
+                warnings.Add($"Skipped {destination.Name}: paste its stream key in Settings › Streaming › More platforms.");
+                continue;
             }
 
-            FfmpegService.ValidateDirectDestination(uri.Scheme, url, "");
-            targets.Add(new BroadcastTarget(destination.Id, destination.Name, uri.Scheme, url));
+            var scheme = new Uri(url).Scheme;
+            targets.Add(new BroadcastTarget(destination.Id, destination.Name, scheme, url, destination.Platform));
+        }
+
+        if (targets.Count == 0)
+        {
+            throw new InvalidOperationException("No platform is ready to stream to. Add a stream key in Settings › Streaming.");
+        }
+
+        // Every platform gets the same encode. Twitch refuses or stutters above about 8 Mb/s.
+        if (broadcast.VideoBitrateKbps > 8000
+            && targets.Any(target => target.Platform == "twitch" || target.PublishUrl.Contains("live-video.net", StringComparison.OrdinalIgnoreCase) || target.PublishUrl.Contains("twitch.tv", StringComparison.OrdinalIgnoreCase)))
+        {
+            warnings.Add($"Twitch is in your list and the stream is {broadcast.VideoBitrateKbps / 1000} Mb/s. Twitch viewers may buffer above 8 Mb/s: choose the Balanced quality (6 Mb/s) when Twitch is included.");
         }
 
         return targets;

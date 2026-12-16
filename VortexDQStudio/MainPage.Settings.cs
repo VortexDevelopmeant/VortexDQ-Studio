@@ -574,7 +574,10 @@ public sealed partial class MainPage
                     ? "Stream quality saved. It applies the next time you go live."
                     : "Stream quality saved.");
         });
-        quality.Children.Add(Body("Quality never drops on its own: if your PC or upload cannot keep up, the Studio shows it so you can choose a lower preset."));
+        SettingToggle(quality, "Match quality to my upload", broadcast.MatchQualityToUpload, "On: checks your upload when you go live and steps down if needed", "Off: always streams at the quality above",
+            value => SaveSettingAsync(() => broadcast.MatchQualityToUpload = value, () => broadcast.MatchQualityToUpload = !value,
+                value ? "The upload is checked each time you go live." : "The stream always uses the quality above."));
+        quality.Children.Add(Body("When you go live, the Studio measures your upload (a few seconds) and, if the quality above would not fit once for every platform, uses the best preset that does for that stream, so viewers never buffer. It never raises the quality and never changes your saved choice."));
 
         RenderBroadcastSettings();
 

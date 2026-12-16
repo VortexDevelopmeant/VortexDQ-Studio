@@ -77,13 +77,26 @@ false positives low.
 
 ## Updates
 
-- **In place:** running a newer installer upgrades the existing install (same `AppId`), closing a
-  running copy first and keeping user data. This is the supported update path today.
-- **In-app auto-update** is implemented (`VortexDQStudio.Core/Updates`): it checks a signed feed,
-  verifies size + SHA-256, stages the new version and applies it on the next launch (the app handles
-  `--apply-update` at startup). It is **inactive until you host a feed and build the app with the
-  feed URL and your update-signing public key**, because every update must be signed with your
-  private key. Wire those in when you have signing infrastructure.
+- **Version:** the release version is `Package.appxmanifest` › `Identity/@Version` (four parts,
+  e.g. `1.0.4.0`). `BuildStoreInstaller.ps1` stamps it into both the installer and the app
+  (`-p:Version`), so the running app knows its own version. Raise it for every release.
+- **How the app updates:** on start it reads `https://vortexdq.com/projects/studio/download/latest.json`
+  (`StudioUpdateChecker`). When `version` there is newer than its own, it offers the update,
+  downloads the installer from the same folder only, checks its size and SHA-256, and runs it;
+  the installer upgrades in place (same `AppId`), keeping user data.
+- **Publishing** (on the server, after building on Windows and copying the installer there):
+
+  ```bash
+  /home/projects/studio/publish.sh VortexDQStudioSetup-1.0.4.0-x64.exe 1.0.4.0 "Release notes"
+  ```
+
+  The script refuses anything that is not a four-part version or not newer than the
+  published one (a non-numeric version makes every installed app silently skip updates),
+  copies the installer as `VortexDQStudioSetup-<version>-x64.exe` and rewrites
+  `latest.json` atomically.
+- A signed-feed updater (`UpdateService`, ECDSA-signed feed, staged apply on next launch)
+  is also in `VortexDQStudio.Core/Updates` but is not wired in; it needs an update-signing
+  key pair before it can be used.
 
 ## Clean-machine test checklist
 
@@ -92,7 +105,7 @@ Run on a fresh Windows 10/11 VM with nothing installed (not the dev machine):
 - [ ] Installer runs without administrator rights; no runtime prompts (.NET / Windows App Runtime).
 - [ ] Start Menu and desktop shortcuts are created and launch the app.
 - [ ] First launch: FFmpeg downloads (or was installed by setup); preview starts.
-- [ ] Create an account, verify by email, and sign in on vortexdq.com; close and reopen — still
-      signed in (no second sign-in).
+- [ ] Sign in with a vortexdq.com account (Settings › Accounts › Sign in, then Allow); close
+      and reopen: still signed in.
 - [ ] Install a newer-versioned installer over the top: it upgrades, keeps settings, relaunches.
 - [ ] Uninstall removes the app and `{app}\ffmpeg`, and leaves `%LOCALAPPDATA%\VortexDQ` (user data).

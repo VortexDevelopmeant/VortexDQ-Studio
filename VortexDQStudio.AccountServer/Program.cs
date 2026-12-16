@@ -55,9 +55,17 @@ builder.Services.AddSingleton<IEmailSender>(services =>
         int.TryParse(settings["Smtp:Port"], out var port) ? port : 587,
         settings["Smtp:From"] ?? throw new InvalidOperationException("Accounts:Smtp:From is required."),
         settings["Smtp:User"],
-        settings["Smtp:Password"]);
+        settings["Smtp:Password"],
+        // Plain SMTP is only allowed to a mail server on this machine (e.g. local exim on 127.0.0.1:25).
+        settings["Smtp:EnableSsl"] != "false" || settings["Smtp:Host"] is not ("127.0.0.1" or "::1" or "localhost"));
 });
 builder.Services.AddHttpClient("google");
+builder.Services.AddHttpClient("site", client => client.Timeout = TimeSpan.FromSeconds(8));
+// One account: the app signs in with the vortexdq.com website account; its access tokens are
+// accepted here (Accounts:Site:MeEndpoint is the website API's /users/me).
+builder.Services.AddSingleton(services => settings["Site:MeEndpoint"] is { Length: > 0 } me
+    ? new SiteAccounts(services.GetRequiredService<IHttpClientFactory>().CreateClient("site"), new Uri(me), settings["Site:HostHeader"], services.GetRequiredService<TimeProvider>())
+    : null!);
 builder.Services.AddSingleton(services =>
 {
     var clientId = settings["Google:ClientId"];
@@ -86,6 +94,9 @@ builder.Services.AddRateLimiter(options =>
             PermitLimit = int.TryParse(settings["RateLimitPerMinute"], out var limit) ? limit : 20,
             Window = TimeSpan.FromMinutes(1),
         }));
+    options.AddPolicy("speedtest", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 6, Window = TimeSpan.FromMinutes(1) }));
     options.AddPolicy("relay", context => RateLimitPartition.GetFixedWindowLimiter(
         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
         _ => new FixedWindowRateLimiterOptions
@@ -108,6 +119,26 @@ if (settings["TrustForwardedHeaders"] == "true")
 }
 
 app.UseRateLimiter();
+
+// With website accounts enabled (Accounts:LocalAccounts=false), this service creates no accounts
+// of its own: sign-up, passwords and sign-in all happen on vortexdq.com.
+if (settings["LocalAccounts"] == "false")
+{
+    string[] localOnly = ["/v1/accounts", "/v1/sessions", "/v1/password", "/v1/oauth", "/signin"];
+    app.Use(async (context, next) =>
+    {
+        var path = context.Request.Path.Value ?? "";
+        if (localOnly.Any(prefix => path.Equals(prefix, StringComparison.OrdinalIgnoreCase) || path.StartsWith(prefix + "/", StringComparison.OrdinalIgnoreCase)))
+        {
+            context.Response.StatusCode = StatusCodes.Status410Gone;
+            await context.Response.WriteAsJsonAsync(new ErrorResponse("use_vortexdq_account",
+                "VortexDQ Studio uses your vortexdq.com account. Sign in or create it at https://vortexdq.com/signin."));
+            return;
+        }
+
+        await next();
+    });
+}
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 var verificationLifetime = TimeSpan.FromMinutes(30);
 var refreshLifetime = TimeSpan.FromDays(30);
@@ -117,15 +148,33 @@ var unknownUserHash = PasswordHasher.Hash(Secrets.NewToken());
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
+// Upload speed test for VortexDQ Studio's "match quality to my upload". The app times the upload
+// itself (that includes the whole path from the creator's PC); the server only reads and discards.
+app.MapPost("/v1/speedtest", async (HttpContext context) =>
+{
+    var limit = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+    if (limit is { IsReadOnly: false }) limit.MaxRequestBodySize = 40L << 20;
+    var buffer = new byte[81920];
+    long total = 0;
+    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+    int read;
+    while ((read = await context.Request.Body.ReadAsync(buffer, context.RequestAborted)) > 0)
+    {
+        total += read;
+    }
+
+    return Results.Ok(new { bytes = total, milliseconds = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds });
+}).RequireRateLimiting("speedtest").DisableAntiforgery();
+
 app.MapGet("/v1/capabilities", (GoogleProvider google) => Results.Ok(new CapabilitiesResponse(google.SignIn is not null, Relay: true)));
 
 // The relay. Studios connect with a token from /v1/relay/token; guests with one from
 // /v1/relay/guest-token, which needs the host's invite instead of an account.
 app.Map("/relay", (HttpContext context, RelayHub hub) => hub.HandleAsync(context)).RequireRateLimiting("relay");
 
-app.MapPost("/v1/relay/token", (RelayTokenRequest request, HttpRequest http, AccountStore store, AccessTokens tokens, RelayTokens relay, TimeProvider time) =>
+app.MapPost("/v1/relay/token", async (RelayTokenRequest request, HttpRequest http, AccountStore store, AccessTokens tokens, RelayTokens relay, TimeProvider time) =>
 {
-    if (Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
+    if (await Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
     var clientId = (request.ClientId ?? "").Trim();
     if (!RelayTokens.IsClientId(clientId)) return Problem(400, "invalid_client_id", "The client ID must contain 1–128 letters, numbers, dots, colons, dashes or underscores.");
     if (!store.ClaimRelayClient(clientId, user.Id, time.GetUtcNow()))
@@ -140,9 +189,9 @@ app.MapPost("/v1/relay/token", (RelayTokenRequest request, HttpRequest http, Acc
 
 // Registers an invite so a guest can get a relay token with it. Only the invite code's
 // SHA-256 digest is sent and stored; the code itself stays between the host and the guest.
-app.MapPost("/v1/relay/passes", (RelayPassRequest request, HttpRequest http, AccountStore store, AccessTokens tokens, TimeProvider time) =>
+app.MapPost("/v1/relay/passes", async (RelayPassRequest request, HttpRequest http, AccountStore store, AccessTokens tokens, TimeProvider time) =>
 {
-    if (Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
+    if (await Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
     var clientId = (request.ClientId ?? "").Trim();
     var digest = (request.CodeDigest ?? "").Trim().ToUpperInvariant();
     var now = time.GetUtcNow();
@@ -165,9 +214,9 @@ app.MapPost("/v1/relay/passes", (RelayPassRequest request, HttpRequest http, Acc
     return Results.NoContent();
 }).RequireRateLimiting("relay");
 
-app.MapPost("/v1/relay/passes/revoke", (RelayPassRequest request, HttpRequest http, AccountStore store, AccessTokens tokens) =>
+app.MapPost("/v1/relay/passes/revoke", async (RelayPassRequest request, HttpRequest http, AccountStore store, AccessTokens tokens) =>
 {
-    if (Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
+    if (await Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
     store.RevokeRelayPass((request.CodeDigest ?? "").Trim().ToUpperInvariant(), user.Id);
     return Results.NoContent();
 }).RequireRateLimiting("relay");
@@ -287,12 +336,12 @@ app.MapPost("/v1/sessions/revoke", (RefreshRequest request, AccountStore store) 
     return Results.NoContent();
 });
 
-app.MapPost("/v1/sessions/revoke-all", (HttpRequest http, AccountStore store, AccessTokens tokens) =>
+app.MapPost("/v1/sessions/revoke-all", async (HttpRequest http, AccountStore store, AccessTokens tokens) =>
 {
-    if (Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
+    if (await Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
     store.RevokeAllSessions(user.Id);
     return Results.NoContent();
-});
+}).RequireRateLimiting("relay");
 
 app.MapPost("/v1/password/forgot", async (EmailRequest request, AccountStore store, IEmailSender email, TimeProvider time, CancellationToken token) =>
 {
@@ -320,8 +369,8 @@ app.MapPost("/v1/password/reset", (ResetRequest request, AccountStore store, Tim
     return Results.Ok(new StatusResponse("password_changed"));
 }).RequireRateLimiting("auth");
 
-app.MapGet("/v1/me", (HttpRequest http, AccountStore store, AccessTokens tokens) =>
-    Authenticate(http, store, tokens) is { } user ? Results.Ok(UserView(user)) : Problem(401, "unauthorized", "Sign in again."));
+app.MapGet("/v1/me", async (HttpRequest http, AccountStore store, AccessTokens tokens) =>
+    await Authenticate(http, store, tokens) is { } user ? Results.Ok(UserView(user)) : Problem(401, "unauthorized", "Sign in again.")).RequireRateLimiting("relay");
 
 // Google sign-in runs on the server, which holds the client secret. The app opens this URL in the
 // browser with a loopback redirect and a PKCE challenge; only the app that holds the verifier can
@@ -431,9 +480,9 @@ app.MapPost("/signin", async (HttpRequest http, AccountStore store, TimeProvider
 // Media credentials for the SRT server. A signed-in studio mints tokens only for streams in
 // its own room: publish tokens it hands to approved guests over the relay, read tokens for
 // itself. MediaMTX verifies them through /v1/media/auth.
-app.MapPost("/v1/media/credentials", (MediaCredentialsRequest request, HttpRequest http, AccountStore store, AccessTokens tokens, MediaTokens media, MediaServerOptions server, TimeProvider time) =>
+app.MapPost("/v1/media/credentials", async (MediaCredentialsRequest request, HttpRequest http, AccountStore store, AccessTokens tokens, MediaTokens media, MediaServerOptions server, TimeProvider time) =>
 {
-    if (Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
+    if (await Authenticate(http, store, tokens) is not { } user) return Problem(401, "unauthorized", "Sign in again.");
     var room = RelayTokens.RoomFor(user.Id);
     var streams = request.Streams ?? [];
     if (streams.Count is 0 or > 16) return Problem(400, "invalid_streams", "Ask for 1–16 streams.");
@@ -483,11 +532,16 @@ app.MapPost("/v1/sessions/exchange", (ExchangeRequest request, AccountStore stor
 
 app.Run();
 
-static UserRecord? Authenticate(HttpRequest http, AccountStore store, AccessTokens tokens)
+static async Task<UserRecord?> Authenticate(HttpRequest http, AccountStore store, AccessTokens tokens)
 {
     var header = http.Headers.Authorization.ToString();
-    var userId = header.StartsWith("Bearer ", StringComparison.Ordinal) ? tokens.Validate(header["Bearer ".Length..].Trim()) : null;
-    return userId is null ? null : store.FindById(userId);
+    if (!header.StartsWith("Bearer ", StringComparison.Ordinal)) return null;
+    var bearer = header["Bearer ".Length..].Trim();
+    if (tokens.Validate(bearer) is { } userId) return store.FindById(userId);
+    var site = http.HttpContext.RequestServices.GetService<SiteAccounts>();
+    if (site is null) return null;
+    var account = await site.ResolveAsync(bearer, http.HttpContext.RequestAborted);
+    return account is null ? null : store.LinkSiteAccount(account.Id, account.Email, account.DisplayName, DateTimeOffset.UtcNow);
 }
 
 static async Task SendCodeAsync(AccountStore store, IEmailSender email, UserRecord user, string purpose, string subject, TimeProvider time, TimeSpan lifetime, CancellationToken token)

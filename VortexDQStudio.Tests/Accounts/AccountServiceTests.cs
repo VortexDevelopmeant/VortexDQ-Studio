@@ -31,7 +31,7 @@ public sealed class AccountServerFactory : WebApplicationFactory<Program>
 
     public string LatestCode(string email)
     {
-        var mail = Directory.GetFiles(Outbox).Select(File.ReadAllText)
+        var mail = Directory.GetFiles(Outbox).Order(StringComparer.Ordinal).Select(File.ReadAllText)
             .Where(text => text.StartsWith($"To: {email}\n", StringComparison.OrdinalIgnoreCase))
             .Last();
         return Regex.Match(mail, @"code is (\d{6})").Groups[1].Value;

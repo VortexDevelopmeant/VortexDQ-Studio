@@ -11,11 +11,11 @@ public interface IEmailSender
 }
 
 /// <summary>Sends mail through the configured SMTP server (production).</summary>
-public sealed class SmtpEmailSender(string host, int port, string from, string? user, string? password) : IEmailSender
+public sealed class SmtpEmailSender(string host, int port, string from, string? user, string? password, bool enableSsl = true) : IEmailSender
 {
     public async Task SendAsync(string to, string subject, string body, CancellationToken cancellationToken)
     {
-        using var client = new SmtpClient(host, port) { EnableSsl = true };
+        using var client = new SmtpClient(host, port) { EnableSsl = enableSsl };
         if (!string.IsNullOrEmpty(user))
         {
             client.Credentials = new System.Net.NetworkCredential(user, password);

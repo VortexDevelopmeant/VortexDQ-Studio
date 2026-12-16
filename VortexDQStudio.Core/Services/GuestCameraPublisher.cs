@@ -99,8 +99,12 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
         }
 
         Add("-filter_complex",
-            "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v]",
-            "-map", "[v]", "-map", "1:a:0", "-fps_mode", "vfr", "-enc_time_base", "1:90000");
+            // fps=30: webcams deliver frames unevenly (USB hiccups, auto-exposure); a steady 30 fps
+            // keeps the guest's tile smooth on the show instead of stuttering with every gap.
+            "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v]",
+            "-map", "[v]", "-map", "1:a:0", "-fps_mode", "vfr", "-enc_time_base", "1:90000",
+            // Fills microphone timestamp gaps with silence instead of letting them click and pop.
+            "-af", "aresample=async=1");
         if (encoder == "h264_nvenc")
         {
             Add("-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "cbr");
@@ -110,7 +114,9 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
             Add("-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency");
         }
 
-        Add("-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "2500k", "-g", "60", "-bf", "0",
+        // A keyframe every second: after a lost packet the picture recovers within a second
+        // instead of smearing for two.
+        Add("-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "2500k", "-g", "30", "-bf", "0",
             "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
             "-f", "mpegts", "-mpegts_flags", "+resend_headers", "-muxdelay", "0", "-muxpreload", "0",
             publishUrl);

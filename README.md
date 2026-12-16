@@ -136,8 +136,10 @@ Recording, Guests, AutoDirector, Accounts**) and a separate **Advanced
 Settings** area that is hidden until you open it. Search covers both levels and
 opens Advanced Settings when a match lives there. Quality presets (**Low,
 Balanced, High, Best**) map to real resolution, frame rate, bitrate and
-recording quality values; choosing values by hand shows **Custom**. Settings are
-never lowered silently. Older configuration files are migrated automatically,
+recording quality values; choosing values by hand shows **Custom**. Saved settings
+are never lowered behind your back: **Match quality to my upload** (on by default)
+can use a lower preset for one stream when your upload cannot carry the chosen one,
+and always says so when it does. Older configuration files are migrated automatically,
 and the previous file is kept as `config.json.v<version>.bak`.
 
 ## Guests and feeds
@@ -161,68 +163,57 @@ their passphrases stay in Windows Credential Manager.
 
 ## Streaming
 
-Open **Settings › Streaming**. Choose **SRT · MediaMTX** (host, port, stream
-name and publish-only token from your server administrator) or **RTMP/RTMPS**
-(server URL and stream key, or a complete publish URL from the platform's
-dashboard). Add more destinations to send one shared encode to several platforms
-at once. Each destination runs independently: stopping or losing one never
-affects the others. Rejected stream keys, unreachable servers and TLS problems
-are reported in plain language, and a destination stops retrying when the key
-is clearly wrong.
+Open **Settings › Streaming**. The main destination is the **VortexDQ media server**
+(filled in from your VortexDQ account, nothing to type) or a platform (**YouTube,
+Twitch** or any RTMP/RTMPS server with its stream key).
 
-Destination URLs, keys and tokens are stored in Windows Credential Manager, never
-in `config.json`, and are redacted from every log and diagnostic. While a
-destination is live, its publish URL is an argument of that destination's FFmpeg
-process, where local process-inspection tools running as the same Windows user
-could see it. Use a dedicated stream key and rotate it after testing.
+**More platforms (multistream):** select **+ YouTube**, **+ Twitch**, **+ Kick**,
+**+ Facebook**, **+ TikTok** or **+ Other** and paste that platform's stream key; server
+addresses are filled in (TikTok, X and custom servers ask for the server URL the platform
+gives you). Each platform has an on/off switch. Every platform gets the same encode;
+one platform failing never stops the others, and a platform without a key is skipped
+with a note when you go live. Twitch viewers buffer above about 8 Mb/s, so the app
+warns when Twitch is in the list at a higher bitrate.
 
-Use `srt.vortexdq.com` on UDP port `8890` for the MediaMTX SRT publish endpoint.
-Create one publish token per stream name, with a short expiry and the `publish`
-scope (the server operator's token issuer provisions them); the host reads guests
-with read-only tokens. This app does not mint SRT tokens.
+**Quality:** the default is **High**, 1080p60 at 12 Mb/s (YouTube's recommended
+1080p60). Streams use constant bitrate with a one-second buffer and a fixed
+two-second keyframe interval, as live platforms expect. With **Match quality to my
+upload** on, going live first measures your upload against vortexdq.com (a few
+seconds) and, if the quality would not fit once per platform with 35% headroom, uses
+the best preset that does for that stream.
+
+Destination URLs, keys and tokens are stored in Windows Credential Manager, never in
+`config.json`, and are redacted from every log and diagnostic. While a destination is
+live, its publish URL is an argument of that destination's FFmpeg process, where local
+process-inspection tools running as the same Windows user could see it. Use a dedicated
+stream key and rotate it after testing.
 
 ## Accounts
 
-- **VortexDQ account** (optional): create an account, verify the email with a
-  six-digit code, sign in, reset the password, sign out on this device or on all
-  devices, or continue with Google. It needs the VortexDQ account service
-  (`VortexDQStudio.AccountServer`); see [docs/ACCOUNTS.md](docs/ACCOUNTS.md).
-- **YouTube** and **Twitch** are authorized separately from the VortexDQ account,
-  each with only the permissions it needs, using the app's own OAuth client IDs
-  (PKCE, loopback redirect, no client secret in the app). Signing in to VortexDQ
-  never grants access to YouTube.
-
-All refresh tokens are kept in Windows Credential Manager.
+- **VortexDQ account:** the same account as vortexdq.com (Discord, Telegram, Google or
+  email). **Settings › Accounts › Sign in** opens the website; select **Allow** and the
+  app is signed in. There is no separate Studio account. See [docs/ACCOUNTS.md](docs/ACCOUNTS.md).
+- **YouTube** and **Twitch** are authorized separately, each with only the permissions
+  it needs, using the app's own OAuth client IDs (PKCE, loopback redirect, no client
+  secret in the app). Signing in to VortexDQ never grants access to YouTube.
 
 ## Remote relay and invitations
 
-Remote control uses an outbound, TLS-validated WebSocket connection to
-`wss://status.vortexdq.com/relay`. The token's signed claims determine the
-client ID, room and scopes. The client verifies the welcome message against its
-configured identity and shows an explicit state: Disconnected, Connecting,
-Connected, Reconnecting or Failed. It reconnects with backoff and stops with a
-clear reason when the token is rejected, expired or issued for another client ID.
+Signed in, open **Invites & Guests**, select **Connect**, then **Generate & copy invite**
+and send the invite to your guest. The guest pastes it, enters a name and selects
+**Request to join**; no account and no token are needed. When you approve, the guest's
+camera and microphone are sent over SRT to the VortexDQ media server and appear on the
+show. Details: [docs/RELAY.md](docs/RELAY.md).
 
-**A relay token must be issued and signed by the relay operator for this
-device's client ID; it cannot be generated in the app.** Open **Invites &
-Guests**, copy the client ID (or **Copy relay access request**) to the relay
-administrator, paste the token you receive and select **Connect to Relay**. The
-token is saved in Windows Credential Manager only after the relay accepts it.
-Then **Generate & copy invite** and send the code privately to your guest; each
-guest needs their own relay-issued token for the same room. Approving a guest's
-request links them to a guest slot.
-
-For a creator or another client, the Python tools can store a token and connect:
+The relay is `wss://status.vortexdq.com/relay`. It carries JSON control and chat only;
+audio and video use SRT. **Another relay** remains available for self-hosted relays,
+with a token from that relay's administrator. For a creator or another client, the
+Python tools can store such a token and connect:
 
 ```powershell
 python -m autodirector relay-token --client-id studio-A
 python -m autodirector relay-connect --name "Creator Alpha" --role encoder --target studio-A
 ```
-
-Precedence is CLI arguments, then environment (`VORTEXDQ_RELAY_URL`,
-`VORTEXDQ_CLIENT_ID`, `VORTEXDQ_TARGET_CLIENT_ID`, `VORTEXDQ_RELAY_TOKEN`), then
-`config.json` (`remote_sessions`). The relay carries JSON control and signaling
-only; guest audio and video use SRT. The relay service has no token-minting API.
 
 ## Verification status
 

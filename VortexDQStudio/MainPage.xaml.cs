@@ -1248,13 +1248,9 @@ public sealed partial class MainPage : Page
         SetPlatformFields();
 
         card.Children.Add(Body(
-            "Multistream sends the same encoded video and audio to each destination. Add a full RTMP(S) publish URL for every additional platform. Each destination uses your upload bandwidth; one failed destination will not stop the others."));
+            "More platforms: stream to YouTube, Twitch, Kick, Facebook and more at the same time. Pick the platform and paste its stream key; nothing else is needed. One platform failing never stops the others, and a platform without a key is simply skipped. Every platform uses your upload: allow the stream's bitrate once per platform."));
         var destinationRowsPanel = new StackPanel { Spacing = 12 };
-        var destinationRows = new List<(
-            BroadcastDestinationConfiguration Configuration,
-            TextBox Name,
-            PasswordBox Url,
-            StackPanel Panel)>();
+        var destinationRows = new List<MultistreamRow>();
         var savedDestinationIds = broadcast.AdditionalDestinations
             .Select(destination => destination.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1270,36 +1266,87 @@ public sealed partial class MainPage : Page
             }
             catch (System.ComponentModel.Win32Exception exception)
             {
-                AddMessage($"Unable to read the saved URL for {destination.Name}: {exception.Message}", InfoBarSeverity.Error);
+                AddMessage($"Unable to read the saved stream key for {destination.Name}: {exception.Message}", InfoBarSeverity.Error);
                 savedUrl = "";
             }
 
+            // Destinations saved before platforms existed: work out the platform from the URL.
+            if (destination.Platform == VortexDQStudio.Studio.StreamingPlatforms.Custom && savedUrl.Length > 0)
+            {
+                destination.Platform = VortexDQStudio.Studio.StreamingPlatforms.Detect(savedUrl);
+            }
+
+            var (savedServer, savedKey) = VortexDQStudio.Studio.StreamingPlatforms.Split(savedUrl, destination.Platform);
             var row = new StackPanel { Spacing = 8 };
-            var name = new TextBox
+            var platformPicker = new ComboBox { Header = "Platform", HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var choice in VortexDQStudio.Studio.StreamingPlatforms.All)
             {
-                Header = "Platform name",
-                Text = destination.Name,
-                MaxLength = 64,
+                platformPicker.Items.Add(choice.Name);
+            }
+
+            var catalog = VortexDQStudio.Studio.StreamingPlatforms.All;
+            platformPicker.SelectedIndex = Math.Max(0, catalog.ToList().FindIndex(choice => choice.Id == destination.Platform));
+            var name = new TextBox { Header = "Name shown in Studio", Text = destination.Name, MaxLength = 64, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var key = new PasswordBox
+            {
+                Header = "Stream key",
+                Password = savedKey,
+                PlaceholderText = "Paste the stream key from the platform",
+                PasswordRevealMode = PasswordRevealMode.Peek,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
-            var url = new PasswordBox
+            var server = new TextBox
             {
-                Header = "Complete RTMP(S) publish URL",
-                Password = savedUrl,
-                PlaceholderText = "rtmps://server.example/live/stream-key",
-                PasswordRevealMode = PasswordRevealMode.Hidden,
+                Header = "Server URL (from the platform)",
+                Text = savedServer,
+                PlaceholderText = "rtmp://… or rtmps://…",
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
-            var remove = ActionButton("Remove destination", null);
+            var help = Body("");
+            var enabled = new ToggleSwitch { Header = "Stream to this platform", IsOn = destination.Enabled };
+            var remove = ActionButton("Remove", null);
+            row.Children.Add(platformPicker);
+            row.Children.Add(key);
+            row.Children.Add(server);
+            row.Children.Add(help);
             row.Children.Add(name);
-            row.Children.Add(url);
+            row.Children.Add(enabled);
             row.Children.Add(remove);
-            var rowEntry = (destination, name, url, row);
-            destinationRows.Add(rowEntry);
+            var entry = new MultistreamRow(destination, platformPicker, name, key, server, enabled, row);
+
+            void ShowPlatform()
+            {
+                var choice = catalog[Math.Max(0, platformPicker.SelectedIndex)];
+                server.Visibility = choice.NeedsServerUrl ? Visibility.Visible : Visibility.Collapsed;
+                help.Text = $"Where to find it: {choice.KeyHelp}.";
+                // Keep a name the creator typed; otherwise follow the platform, numbered when the
+                // same platform is in the list twice ("YouTube", "YouTube 2"): names must be unique.
+                var current = name.Text.Trim();
+                var automatic = current.Length == 0
+                    || current.StartsWith("Platform ", StringComparison.Ordinal)
+                    || catalog.Any(other => current.Equals(other.Name, StringComparison.Ordinal)
+                        || (current.StartsWith(other.Name + " ", StringComparison.Ordinal) && int.TryParse(current[(other.Name.Length + 1)..], out _)));
+                if (automatic)
+                {
+                    bool Taken(string candidate) => destinationRows.Any(other => !ReferenceEquals(other, entry)
+                        && string.Equals(other.Name.Text.Trim(), candidate, StringComparison.OrdinalIgnoreCase));
+                    var unique = choice.Name;
+                    for (var number = 2; Taken(unique); number++)
+                    {
+                        unique = $"{choice.Name} {number}";
+                    }
+
+                    name.Text = unique;
+                }
+            }
+
+            platformPicker.SelectionChanged += (_, _) => ShowPlatform();
+            destinationRows.Add(entry);
+            ShowPlatform();
             destinationRowsPanel.Children.Add(row);
             remove.Click += (_, _) =>
             {
-                destinationRows.Remove(rowEntry);
+                destinationRows.Remove(entry);
                 destinationRowsPanel.Children.Remove(row);
             };
         }
@@ -1310,13 +1357,22 @@ public sealed partial class MainPage : Page
         }
 
         card.Children.Add(destinationRowsPanel);
-        var addDestination = ActionButton("Add another platform", null);
-        addDestination.Click += (_, _) =>
+        // One click per platform: the row arrives with the platform chosen; only the key is left.
+        var quickAdd = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        foreach (var choice in VortexDQStudio.Studio.StreamingPlatforms.All.Where(option => option.Id is "youtube" or "twitch" or "kick" or "facebook" or "tiktok" or VortexDQStudio.Studio.StreamingPlatforms.Custom))
         {
-            var name = $"Platform {destinationRows.Count + 1}";
-            AddDestinationRow(new BroadcastDestinationConfiguration { Name = name });
-        };
-        card.Children.Add(addDestination);
+            var add = ActionButton(choice.Id == VortexDQStudio.Studio.StreamingPlatforms.Custom ? "+ Other" : $"+ {choice.Name}", null);
+            add.Click += (_, _) => AddDestinationRow(new BroadcastDestinationConfiguration { Name = choice.Name, Platform = choice.Id });
+            quickAdd.Children.Add(add);
+        }
+
+        card.Children.Add(new ScrollViewer
+        {
+            Content = quickAdd,
+            HorizontalScrollMode = ScrollMode.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Disabled,
+        });
 
         async Task AuthorizeGoogleAsync()
         {
@@ -1583,19 +1639,43 @@ public sealed partial class MainPage : Page
                 var updatedDestinations = new List<(BroadcastDestinationConfiguration Configuration, string Url)>();
                 foreach (var row in destinationRows)
                 {
-                    var name = row.Name.Text.Trim();
-                    var url = row.Url.Password.Trim();
-                    if (string.IsNullOrWhiteSpace(name)
-                        || string.IsNullOrWhiteSpace(url)
-                        || !Uri.TryCreate(url, UriKind.Absolute, out var uri)
-                        || uri.Scheme is not ("rtmp" or "rtmps"))
+                    var choice = VortexDQStudio.Studio.StreamingPlatforms.All[Math.Max(0, row.Platform.SelectedIndex)];
+                    var name = string.IsNullOrWhiteSpace(row.Name.Text) ? choice.Name : row.Name.Text.Trim();
+                    var key = row.Key.Password.Trim();
+                    var url = "";
+                    if (key.Length == 0 && choice.NeedsServerUrl)
                     {
-                        throw new InvalidOperationException(
-                            "Each additional platform needs a name and a complete RTMP(S) publish URL.");
+                        // A complete publish URL pasted into the server box still counts.
+                        try
+                        {
+                            url = PublishTargetsValidate(row.Server.Text);
+                        }
+                        catch (ArgumentException)
+                        {
+                            url = "";
+                        }
+                    }
+                    else if (key.Length > 0)
+                    {
+                        try
+                        {
+                            url = VortexDQStudio.Studio.StreamingPlatforms.BuildPublishUrl(choice.Id, choice.NeedsServerUrl ? row.Server.Text : null, key);
+                        }
+                        catch (ArgumentException exception)
+                        {
+                            throw new InvalidOperationException($"{name}: {exception.Message}");
+                        }
                     }
 
-                    FfmpegService.ValidateDirectDestination(uri.Scheme, url, "");
+                    name = name.Length > 64 ? name[..64] : name;
+                    if (updatedDestinations.Any(other => string.Equals(other.Configuration.Name, name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        throw new InvalidOperationException($"Two platforms are named “{name}”. Give one of them another name.");
+                    }
+
                     row.Configuration.Name = name;
+                    row.Configuration.Platform = choice.Id;
+                    row.Configuration.Enabled = row.Enabled.IsOn;
                     updatedDestinations.Add((row.Configuration, url));
                 }
 
@@ -1606,9 +1686,9 @@ public sealed partial class MainPage : Page
                 if (broadcast.Protocol == "srt")
                 {
                     var serverHost = host.Password.Trim();
-                    if (string.IsNullOrWhiteSpace(serverHost))
+                    if (string.IsNullOrWhiteSpace(serverHost) && !App.Login.IsSignedIn && !broadcast.AdditionalDestinations.Any(destination => destination.Enabled))
                     {
-                        throw new InvalidOperationException("Set the SRT media server host before saving broadcast settings.");
+                        throw new InvalidOperationException("Sign in to your VortexDQ account (it fills in the media server) or set the SRT media server host.");
                     }
 
                     if (!string.IsNullOrWhiteSpace(token.Password)
@@ -1618,8 +1698,25 @@ public sealed partial class MainPage : Page
                     }
 
                     App.ConfigurationStore!.Save(App.Configuration);
-                    App.Credentials.Set("VortexDQ Studio Media Server", "default", serverHost);
-                    if (!string.IsNullOrWhiteSpace(token.Password))
+                    if (!string.IsNullOrWhiteSpace(serverHost))
+                    {
+                        App.Credentials.Set("VortexDQ Studio Media Server", "default", serverHost);
+                    }
+                    else
+                    {
+                        // Cleared: forget the hand-entered server and its token, so Go Live uses the
+                        // server and fresh token from the signed-in VortexDQ account.
+                        var previousHost = App.Credentials.Get("VortexDQ Studio Media Server", "default");
+                        if (!string.IsNullOrWhiteSpace(previousHost) && !string.IsNullOrWhiteSpace(broadcast.StreamName))
+                        {
+                            App.Credentials.Delete("VortexDQ Studio Media Publish Tokens",
+                                GetPublishTokenAccount(previousHost, broadcast.Port, broadcast.StreamName));
+                        }
+
+                        App.Credentials.Delete("VortexDQ Studio Media Server", "default");
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(token.Password) && !string.IsNullOrWhiteSpace(serverHost))
                     {
                         App.Credentials.Set(
                             "VortexDQ Studio Media Publish Tokens",
@@ -1644,10 +1741,15 @@ public sealed partial class MainPage : Page
 
                 foreach (var destination in updatedDestinations)
                 {
-                    App.Credentials.Set(
-                        "VortexDQ Studio Multistream URLs",
-                        GetMultistreamCredentialAccount(destination.Configuration.Id),
-                        destination.Url);
+                    var account = GetMultistreamCredentialAccount(destination.Configuration.Id);
+                    if (destination.Url.Length > 0)
+                    {
+                        App.Credentials.Set("VortexDQ Studio Multistream URLs", account, destination.Url);
+                    }
+                    else
+                    {
+                        App.Credentials.Delete("VortexDQ Studio Multistream URLs", account);
+                    }
                 }
 
                 var remainingDestinationIds = updatedDestinations
@@ -2495,6 +2597,18 @@ public sealed partial class MainPage : Page
             : broadcast.Platform;
 
     private static string GetDirectCredentialAccount(string platformId) => $"platform-{platformId}";
+
+    private static string PublishTargetsValidate(string url) => VortexDQStudio.Studio.PublishTargets.ValidatePublishUrl(url);
+
+    /// <summary>One "more platforms" row in Settings › Streaming.</summary>
+    private sealed record MultistreamRow(
+        BroadcastDestinationConfiguration Configuration,
+        ComboBox Platform,
+        TextBox Name,
+        PasswordBox Key,
+        TextBox Server,
+        ToggleSwitch Enabled,
+        StackPanel Panel);
 
     private static string GetMultistreamCredentialAccount(string destinationId) =>
         $"multistream-{destinationId}";

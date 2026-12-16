@@ -291,7 +291,9 @@ public static class ComposerArguments
         var gop = (encode.Fps * 2).ToString(CultureInfo.InvariantCulture);
         var quality = encode.Quality.ToString(CultureInfo.InvariantCulture);
         var bitrate = $"{encode.BitrateKbps}k";
-        var buffer = $"{encode.BitrateKbps * 2}k";
+        // Live platforms want true CBR with a one-second buffer: bursts above the bitrate (a
+        // 2x buffer allows two-second spikes) back up the upload and viewers buffer.
+        var buffer = $"{encode.BitrateKbps}k";
         var cbr = encode.RateControl == EncodeRateControl.ConstantBitrate;
         switch (encode.Encoder)
         {
@@ -299,7 +301,10 @@ public static class ComposerArguments
                 Add(startInfo, "-c:v", "libx264", "-preset", cbr ? "veryfast" : "fast", "-tune", "zerolatency");
                 if (cbr)
                 {
-                    Add(startInfo, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", buffer);
+                    // Fixed two-second GOP (no extra scene-cut keyframes) and HRD-conformant CBR,
+                    // as YouTube and Twitch ingest expect.
+                    Add(startInfo, "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", buffer,
+                        "-sc_threshold", "0", "-x264-params", "nal-hrd=cbr:force-cfr=1");
                 }
                 else
                 {
@@ -309,10 +314,14 @@ public static class ComposerArguments
                 Add(startInfo, "-forced-idr", "1");
                 break;
             case "h264_nvenc":
-                Add(startInfo, "-c:v", "h264_nvenc", "-preset", "p5", "-tune", cbr ? "ll" : "hq");
+                // "hq" for streams too: "ll" trades picture quality for ~100 ms that live
+                // platforms (which buffer seconds anyway) never show. Spatial AQ and a short
+                // lookahead spend the bitrate where viewers notice; no-scenecut keeps the GOP fixed.
+                Add(startInfo, "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq");
                 if (cbr)
                 {
-                    Add(startInfo, "-rc", "cbr", "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", buffer);
+                    Add(startInfo, "-rc", "cbr", "-b:v", bitrate, "-maxrate", bitrate, "-bufsize", buffer,
+                        "-spatial-aq", "1", "-rc-lookahead", "8", "-no-scenecut", "1", "-strict_gop", "1");
                 }
                 else
                 {
