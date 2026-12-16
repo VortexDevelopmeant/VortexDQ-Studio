@@ -6,6 +6,7 @@ name: Build installer
 
 on:
   workflow_dispatch:
+  pull_request:          # every pull request gets a real Windows build and test run
   push:
     tags: ['v*']
 
@@ -28,6 +29,12 @@ jobs:
 
       - name: Build installer
         shell: pwsh
+        env:
+          # Repository secrets (Settings > Secrets and variables > Actions). Empty is fine:
+          # the matching sign-in button then explains that it is not set up in this build.
+          VORTEXDQ_GOOGLE_CLIENT_ID: ${{ secrets.VORTEXDQ_GOOGLE_CLIENT_ID }}
+          VORTEXDQ_GOOGLE_CLIENT_SECRET: ${{ secrets.VORTEXDQ_GOOGLE_CLIENT_SECRET }}
+          VORTEXDQ_TWITCH_CLIENT_ID: ${{ secrets.VORTEXDQ_TWITCH_CLIENT_ID }}
         run: .\VortexDQStudio\Installer\BuildStoreInstaller.ps1
 
       - uses: actions/upload-artifact@v4

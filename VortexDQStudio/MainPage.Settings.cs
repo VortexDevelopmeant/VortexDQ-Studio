@@ -56,6 +56,9 @@ public sealed partial class MainPage
             case "Accounts":
                 RenderAccountSettings();
                 break;
+            case "Quick fixes":
+                RenderQuickFixes();
+                break;
             case "Advanced":
                 RenderAdvancedSettings();
                 break;

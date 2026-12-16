@@ -127,7 +127,7 @@ public sealed record SettingDescriptor(string Category, string Title, string Key
 public static class SettingsCatalog
 {
     public static IReadOnlyList<string> Categories { get; } =
-        ["General", "Video", "Audio", "Streaming", "Recording", "Guests", "AutoDirector", "Accounts"];
+        ["General", "Video", "Audio", "Streaming", "Recording", "Guests", "AutoDirector", "Accounts", "Quick fixes"];
 
     public static IReadOnlyList<SettingDescriptor> All { get; } =
     [
@@ -167,6 +167,9 @@ public static class SettingsCatalog
         new("Accounts", "VortexDQ account", "sign in sign out account email password", false),
         new("Accounts", "Google and YouTube", "google youtube authorization connected", false),
         new("Accounts", "Twitch", "twitch authorization connected", false),
+        new("Quick fixes", "Guests can't connect", "guest connect test srt network dns firewall udp media server troubleshoot problem", false),
+        new("Quick fixes", "Camera or microphone in use", "camera busy webcam microphone in use release device", false),
+        new("Quick fixes", "Debug mode", "debug log diagnostics ffmpeg errors troubleshoot", false),
         new("Advanced", "Video encoder", "nvenc qsv amf x264 hardware acceleration gpu encoder", true),
         new("Advanced", "Custom resolution and bitrate", "custom resolution fps bitrate buffer constant quality crf", true),
         new("Advanced", "Keep the stream encoder ready", "warm encoder go live instant", true),

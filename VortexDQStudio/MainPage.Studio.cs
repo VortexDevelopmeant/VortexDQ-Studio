@@ -1342,7 +1342,7 @@ public sealed partial class MainPage
         _guestsList.Children.Clear();
         if (guests.Count == 0)
         {
-            _guestsList.Children.Add(Body("No guest feeds yet. Invite guests, then add their feeds in Settings › Guests."));
+            _guestsList.Children.Add(Body("No guests yet. Select Invite guests to send an invite; approved guests appear here."));
             return;
         }
 
@@ -1392,7 +1392,116 @@ public sealed partial class MainPage
                 await SaveAndApplyAsync(breakSwitch.IsOn ? $"{name} is on a break and muted." : $"{name} is back on air.");
             };
             row.Children.Add(breakSwitch);
+
+            // Guests who joined with an invite: pick them for the screen, rename or remove them.
+            if (App.Production?.LiveGuests.FirstOrDefault(live => string.Equals(live.DisplayName, guest.Name, StringComparison.OrdinalIgnoreCase)) is { } live)
+            {
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var automatic = App.Configuration!.Director.Enabled;
+                var show = new Button { Content = "On screen", IsEnabled = !automatic && guest.CameraLive };
+                ToolTipService.SetToolTip(show, automatic
+                    ? "The AutoDirector chooses who is on screen. Turn Automatic directing off to pick guests yourself."
+                    : "Put this guest on air, large.");
+                show.Click += (_, _) =>
+                {
+                    try
+                    {
+                        App.Production?.ShowGuest(name);
+                        ShowStudioMessage($"{name} is on air.", InfoBarSeverity.Informational);
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        ShowStudioMessage(exception.Message, InfoBarSeverity.Warning);
+                    }
+                };
+                var rename = new Button { Content = "Rename" };
+                rename.Click += async (_, _) => await RenameLiveGuestAsync(live.GuestClientId, name);
+                var remove = new Button { Content = "Remove" };
+                remove.Click += async (_, _) => await RemoveLiveGuestAsync(live.GuestClientId, name);
+                actions.Children.Add(show);
+                actions.Children.Add(rename);
+                actions.Children.Add(remove);
+                row.Children.Add(actions);
+            }
+
+            if (App.DebugMode && guest.LastError is { Length: > 0 } error)
+            {
+                var debug = Body($"Debug: {error}");
+                debug.FontSize = 11;
+                debug.IsTextSelectionEnabled = true;
+                row.Children.Add(debug);
+            }
+
             _guestsList.Children.Add(row);
+        }
+    }
+
+    private async Task RenameLiveGuestAsync(string guestClientId, string currentName)
+    {
+        var box = new TextBox { Text = currentName, MaxLength = 64 };
+        var dialog = new ContentDialog
+        {
+            Title = $"Rename {currentName}",
+            Content = box,
+            PrimaryButtonText = "Rename",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary || App.Production is not { } production)
+        {
+            return;
+        }
+
+        try
+        {
+            var newName = box.Text.Trim();
+            // Scene tiles that showed this guest follow the new name.
+            foreach (var layer in App.Configuration!.Scenes.SelectMany(scene => scene.Layers)
+                .Where(layer => layer.Type == "guest" && string.Equals(layer.SourceName, currentName, StringComparison.OrdinalIgnoreCase)))
+            {
+                layer.SourceName = newName;
+            }
+
+            await production.RenameLiveGuestAsync(guestClientId, newName);
+            App.ConfigurationStore!.Save(App.Configuration);
+            ShowStudioMessage($"{currentName} is now {newName}.", InfoBarSeverity.Success);
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or IOException or InvalidDataException)
+        {
+            ShowStudioMessage(exception.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private async Task RemoveLiveGuestAsync(string guestClientId, string name)
+    {
+        var dialog = new ContentDialog
+        {
+            Title = $"Remove {name}?",
+            Content = "They leave the show and their app stops sending. They can join again with a new invite.",
+            PrimaryButtonText = "Remove",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot,
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        try
+        {
+            await App.RelayInvitations.RemoveGuestAsync(guestClientId);
+            if (App.Production is { } production)
+            {
+                await production.RemoveLiveGuestAsync(guestClientId);
+            }
+
+            ShowStudioMessage($"{name} was removed from the show.", InfoBarSeverity.Informational);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or System.Net.WebSockets.WebSocketException)
+        {
+            ShowStudioMessage(exception.Message, InfoBarSeverity.Error);
         }
     }
 

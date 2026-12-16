@@ -112,13 +112,30 @@ public partial class App : Application
                     microphone = string.IsNullOrWhiteSpace(microphone) ? devices.Audio.FirstOrDefault() : microphone;
                 }
 
-                if (string.IsNullOrWhiteSpace(webcam))
+                // The guest's choice under Invites & Guests › What to share; the camera by default.
+                var share = GuestShareChoice
+                    ?? (string.IsNullOrWhiteSpace(webcam) ? null : GuestShare.Camera(webcam, microphone));
+                if (share is null)
                 {
                     WriteDebugLog("guest grant received, but this computer has no camera");
+                    GuestCameraState = ("error", "No camera was found. Choose a screen to share under What to share.");
+                    GuestCameraStateChanged?.Invoke(GuestCameraState.State, GuestCameraState.Detail);
                     return;
                 }
 
-                GuestCamera.Start(grant.PublishUrl, webcam, microphone, capture?.VideoEncoder ?? "h264_nvenc");
+                // The Studio preview holds the camera and microphone; a webcam can only be opened
+                // by one program, so release them before sending to the host.
+                if (Production is { Engine.IsRunning: true } production)
+                {
+                    await production.StopPreviewAsync();
+                }
+
+                if (GuestCamera.IsRunning)
+                {
+                    await GuestCamera.EndAsync();
+                }
+
+                GuestCamera.Start(grant.PublishUrl, share, capture?.VideoEncoder ?? "h264_nvenc");
             }
             catch (Exception exception) when (
                 exception is InvalidOperationException or IOException or TimeoutException or FileNotFoundException
@@ -127,8 +144,44 @@ public partial class App : Application
                 WriteDebugLog($"guest camera could not start: {exception.Message}");
             }
         };
-        GuestCamera.StateChanged += (state, detail) => WriteDebugLog($"guest camera {state}: {detail}");
+        GuestCamera.StateChanged += (state, detail) =>
+        {
+            WriteDebugLog($"guest camera {state}: {detail}");
+            if (DebugMode && GuestCamera.LastDiagnostics.Length > 0 && state is "reconnecting" or "error")
+            {
+                WriteDebugLog($"guest camera ffmpeg: {GuestCamera.LastDiagnostics}");
+            }
+
+            GuestCameraState = (state, detail);
+            DispatcherQueue?.TryEnqueue(() => GuestCameraStateChanged?.Invoke(state, detail));
+        };
+
+        // Guest side: the host removed us. Host side: a guest left or was removed.
+        RelayInvitations.RemovedByHost += async _ => await GuestCamera.EndAsync();
+        RelayInvitations.GuestDeparted += (clientId, why) => DispatcherQueue?.TryEnqueue(async () =>
+        {
+            if (Production is { } production)
+            {
+                var name = production.LiveGuests.FirstOrDefault(live => live.GuestClientId == clientId)?.DisplayName ?? "A guest";
+                await production.RemoveLiveGuestAsync(clientId);
+                WriteDebugLog($"guest {why}: {name}");
+            }
+        });
     }
+
+    /// <summary>Guest side: what this computer shares with a host (null: the selected camera).</summary>
+    public static GuestShare? GuestShareChoice { get; set; }
+
+    /// <summary>Guest side: the last state of sending to the host, for the Invites & Guests page.</summary>
+    public static (string State, string Detail) GuestCameraState { get; private set; } = ("stopped", "Not sending to a host.");
+
+    public static event Action<string, string>? GuestCameraStateChanged;
+
+    /// <summary>
+    /// Debug mode (Settings › Quick fixes): the saved "Debug logging" setting. Adds full FFmpeg and
+    /// relay messages to the app log and shows them next to guests.
+    /// </summary>
+    public static bool DebugMode => Configuration?.Interface.DebugLogging == true;
 
     // ------------------------------------------------------------------ app updates
 

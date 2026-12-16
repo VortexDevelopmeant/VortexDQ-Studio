@@ -107,6 +107,49 @@ public sealed class AccountRelayTests : IDisposable
     }
 
     [Fact]
+    public async Task TheHostCanRemoveAGuestAndAGuestCanLeave()
+    {
+        using var host = await SignedInAsync("kick-host@example.com");
+        await using var studio = Coordinator();
+        await studio.ConnectWithCredentialsAsync(Endpoint, "studio-kick1", token => host.GetRelayTokenAsync("studio-kick1", token));
+
+        async Task<(RelayInvitationCoordinator Guest, string ClientId)> JoinAsync(string name)
+        {
+            var invitation = await studio.CreateAccountInvitationAsync("studio-kick1", new Uri(Endpoint),
+                (digest, expires, token) => host.RegisterRelayInviteAsync("studio-kick1", digest, expires, token));
+            var requested = Signal<IReadOnlyList<PendingRelayJoin>>(handler => studio.PendingRequestsChanged += handler, requests => requests.Count > 0);
+            var guest = Coordinator();
+            var approved = Signal<string>(handler => guest.JoinStatusChanged += (state, _) => handler(state), state => state == "approved");
+            await guest.JoinWithInviteAsync(invitation.ShareText, name, GuestToken);
+            await studio.ResolveRequestAsync(Assert.Single(await requested).RequestId, approved: true);
+            await approved;
+            return (guest, guest.ClientId);
+        }
+
+        // Kick: the guest is told, and is no longer a participant.
+        var (kicked, kickedId) = await JoinAsync("Kicked Guest");
+        await using (kicked)
+        {
+            var removed = Signal<string>(handler => kicked.RemovedByHost += handler, _ => true);
+            var departedKick = Signal<string>(handler => studio.GuestDeparted += (id, why) => handler($"{id}|{why}"), value => value.StartsWith(kickedId, StringComparison.Ordinal));
+            await studio.RemoveGuestAsync(kickedId, "Thanks for joining");
+            Assert.Equal("Thanks for joining", await removed);
+            Assert.Equal($"{kickedId}|removed", await departedKick);
+            Assert.DoesNotContain(studio.ChatParticipants, participant => participant.ClientId == kickedId);
+        }
+
+        // Leave: the host hears it from that guest.
+        var (leaving, leavingId) = await JoinAsync("Leaving Guest");
+        await using (leaving)
+        {
+            var departed = Signal<string>(handler => studio.GuestDeparted += (id, why) => handler($"{id}|{why}"), value => value.StartsWith(leavingId, StringComparison.Ordinal));
+            await leaving.LeaveShowAsync();
+            Assert.Equal($"{leavingId}|left", await departed);
+            Assert.Contains("left the show", leaving.JoinStatus, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task TheRelayRefusesTokensItDidNotIssue()
     {
         using var host = await SignedInAsync("owner@example.com");

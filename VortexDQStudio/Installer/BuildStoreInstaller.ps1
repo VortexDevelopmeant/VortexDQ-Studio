@@ -53,6 +53,17 @@ $publishArguments = @(
     "-p:FileVersion=$appVersion"
     "-p:PublishDir=$payloadDirectory\"
 )
+# Publisher OAuth clients come from the environment (GitHub Actions secrets), never from the repo.
+foreach ($pair in @(
+        @('VORTEXDQ_GOOGLE_CLIENT_ID', 'VortexDQGoogleClientId'),
+        @('VORTEXDQ_GOOGLE_CLIENT_SECRET', 'VortexDQGoogleClientSecret'),
+        @('VORTEXDQ_TWITCH_CLIENT_ID', 'VortexDQTwitchClientId'))) {
+    $value = [Environment]::GetEnvironmentVariable($pair[0])
+    if (-not [string]::IsNullOrWhiteSpace($value)) {
+        $publishArguments += "-p:$($pair[1])=$($value.Trim())"
+    }
+}
+
 & dotnet @publishArguments
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed with exit code $LASTEXITCODE."
