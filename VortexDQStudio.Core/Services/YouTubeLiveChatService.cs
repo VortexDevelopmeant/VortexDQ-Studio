@@ -208,14 +208,14 @@ public sealed class YouTubeLiveChatService : IAsyncDisposable
 
         using var tokenResponse = await _httpClient.PostAsync(
             "https://oauth2.googleapis.com/token",
-            new FormUrlEncodedContent(new Dictionary<string, string>
+            new FormUrlEncodedContent(VortexDQStudio.Accounts.OAuthClients.WithGoogleSecret(new Dictionary<string, string>
             {
                 ["client_id"] = clientId,
                 ["code"] = responseCode,
                 ["code_verifier"] = verifier,
                 ["grant_type"] = "authorization_code",
                 ["redirect_uri"] = redirectUri,
-            }),
+            })),
             cancellationToken).ConfigureAwait(false);
         var tokenJson = await ReadJsonResponseAsync(tokenResponse, "Google OAuth", cancellationToken).ConfigureAwait(false);
         using (tokenJson)
@@ -412,12 +412,12 @@ public sealed class YouTubeLiveChatService : IAsyncDisposable
             ?? throw new InvalidOperationException("Connect a Google account for YouTube chat in Settings first.");
         using var response = await _httpClient.PostAsync(
             "https://oauth2.googleapis.com/token",
-            new FormUrlEncodedContent(new Dictionary<string, string>
+            new FormUrlEncodedContent(VortexDQStudio.Accounts.OAuthClients.WithGoogleSecret(new Dictionary<string, string>
             {
                 ["client_id"] = clientId,
                 ["refresh_token"] = refreshToken,
                 ["grant_type"] = "refresh_token",
-            }),
+            })),
             cancellationToken).ConfigureAwait(false);
         var tokenJson = await ReadJsonResponseAsync(response, "Google OAuth", cancellationToken).ConfigureAwait(false);
         using (tokenJson)

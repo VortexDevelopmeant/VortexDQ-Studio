@@ -15,6 +15,29 @@ public static class OAuthClients
 
     public static string BuiltInTwitchClientId => Metadata("VortexDQ.TwitchClientId");
 
+    /// <summary>
+    /// The secret of the built-in Google client. Google's "Desktop app" clients require it at the
+    /// token endpoint even with PKCE, and Google documents it as not confidential for installed
+    /// apps, so it ships in the build (<c>-p:VortexDQGoogleClientSecret=…</c>).
+    /// </summary>
+    public static string BuiltInGoogleClientSecret => Metadata("VortexDQ.GoogleClientSecret");
+
+    /// <summary>
+    /// Adds <c>client_secret</c> to a Google token request when it uses the built-in client ID
+    /// (a developer's own client ID is never paired with the built-in secret).
+    /// </summary>
+    public static Dictionary<string, string> WithGoogleSecret(Dictionary<string, string> form)
+    {
+        if (form.TryGetValue("client_id", out var clientId)
+            && BuiltInGoogleClientSecret.Length > 0
+            && string.Equals(clientId, BuiltInGoogleClientId, StringComparison.Ordinal))
+        {
+            form["client_secret"] = BuiltInGoogleClientSecret;
+        }
+
+        return form;
+    }
+
     public static bool HasGoogle(string? developerOverride) => !string.IsNullOrWhiteSpace(developerOverride) || BuiltInGoogleClientId.Length > 0;
 
     public static bool HasTwitch(string? developerOverride) => !string.IsNullOrWhiteSpace(developerOverride) || BuiltInTwitchClientId.Length > 0;

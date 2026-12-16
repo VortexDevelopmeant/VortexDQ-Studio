@@ -26,6 +26,8 @@
   </PropertyGroup>
   <ItemGroup>
     <AssemblyMetadata Include="VortexDQ.GoogleClientId" Value="$(VortexDQGoogleClientId)" />
+    <!-- Google "Desktop app" client secret: required by Google's token endpoint, not confidential for installed apps. -->
+    <AssemblyMetadata Include="VortexDQ.GoogleClientSecret" Value="$(VortexDQGoogleClientSecret)" />
     <AssemblyMetadata Include="VortexDQ.TwitchClientId" Value="$(VortexDQTwitchClientId)" />
     <AssemblyMetadata Include="VortexDQ.AccountServiceUrl" Value="$(VortexDQAccountServiceUrl)" />
   </ItemGroup>
