@@ -247,13 +247,13 @@ public sealed class StudioConfiguration
             throw new InvalidDataException("Add 1–32 uniquely named scenes and select an existing active scene.");
         }
 
+        // A guest layer names a configured guest or a guest who joins over the relay (by the name
+        // shown on the show); it stays empty while that guest is not connected.
         if (Scenes.SelectMany(scene => scene.Layers)
             .Any(layer => layer.Type == "guest"
-                && !names.Contains(layer.SourceName)
-                && !(layer.SourceName.EndsWith(" (screen)", StringComparison.Ordinal)
-                    && names.Contains(layer.SourceName[..^" (screen)".Length]))))
+                && (string.IsNullOrWhiteSpace(layer.SourceName) || layer.SourceName.Length > 80 || layer.SourceName.Any(char.IsControl))))
         {
-            throw new InvalidDataException("Guest video layers must use a configured creator name.");
+            throw new InvalidDataException("Guest video layers must name a guest.");
         }
 
         if (Capture.BreakParticipants.Any(name => !names.Contains(name)))

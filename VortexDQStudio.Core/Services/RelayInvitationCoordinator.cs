@@ -311,6 +311,12 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
     /// <summary>Host side: an approved guest's camera stream can be read at this SRT URL.</summary>
     public event Action<GuestMediaGrant>? GuestMediaReady;
 
+    /// <summary>Host side: a guest left the show or was removed (client ID, "left" or "removed").</summary>
+    public event Action<string, string>? GuestDeparted;
+
+    /// <summary>Guest side: the host removed this guest from the show (the reason, possibly empty).</summary>
+    public event Action<string>? RemovedByHost;
+
     /// <summary>Guest side: the host sent credentials; start publishing the webcam and microphone.</summary>
     public event Action<GuestMediaGrant>? MediaGrantReceived;
 
@@ -650,6 +656,67 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
         }
     }
 
+    /// <summary>Host side: removes an approved guest from the show and tells their app to stop sending.</summary>
+    public async Task RemoveGuestAsync(string guestClientId, string? reason = null, CancellationToken cancellationToken = default)
+    {
+        bool known;
+        lock (_chatLock)
+        {
+            known = _chatPeers.Remove(guestClientId);
+        }
+
+        if (known)
+        {
+            NotifyChatParticipantsChanged();
+        }
+
+        if (_client.IsConnected)
+        {
+            try
+            {
+                await _client.SendControlAsync(guestClientId, new
+                {
+                    @event = "guest_removed",
+                    reason = (reason ?? "").Trim() is { Length: > 0 and <= 200 } text ? text : "",
+                }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException
+                or System.Net.WebSockets.WebSocketException)
+            {
+                // The guest may already be gone; removing them from the show is what matters.
+            }
+        }
+
+        GuestDeparted?.Invoke(guestClientId, "removed");
+    }
+
+    /// <summary>Guest side: leaves the host's show (the host stops showing this guest).</summary>
+    public async Task LeaveShowAsync(CancellationToken cancellationToken = default)
+    {
+        string? host;
+        lock (_chatLock)
+        {
+            host = _chatHostClientId;
+            _chatHostClientId = null;
+            _pendingChatHostClientId = null;
+        }
+
+        if (host is not null && _client.IsConnected)
+        {
+            try
+            {
+                await _client.SendControlAsync(host, new { @event = "guest_left" }, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException
+                or System.Net.WebSockets.WebSocketException)
+            {
+            }
+        }
+
+        NotifyChatParticipantsChanged();
+        SetJoinStatus("left", "You left the show. Paste an invite to join again.");
+    }
+
     public async Task SendChatMessageAsync(
         string text,
         CancellationToken cancellationToken = default)
@@ -745,6 +812,43 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
         if (eventName == "media_grant")
         {
             HandleMediaGrant(senderClientId, data);
+            return;
+        }
+
+        if (eventName == "guest_removed")
+        {
+            // Only the host that approved this guest can remove it.
+            lock (_chatLock)
+            {
+                if (!string.Equals(_chatHostClientId, senderClientId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _chatHostClientId = null;
+            }
+
+            var reason = TryGetString(data, "reason", out var text) && text.Length <= 200 ? text : "";
+            NotifyChatParticipantsChanged();
+            SetJoinStatus("removed", reason.Length > 0 ? $"The host removed you from the show: {reason}" : "The host removed you from the show.");
+            RemovedByHost?.Invoke(reason);
+            return;
+        }
+
+        if (eventName == "guest_left")
+        {
+            // Only a guest this host approved can leave.
+            bool known;
+            lock (_chatLock)
+            {
+                known = _chatPeers.Remove(senderClientId);
+            }
+
+            if (known)
+            {
+                NotifyChatParticipantsChanged();
+                GuestDeparted?.Invoke(senderClientId, "left");
+            }
         }
     }
 

@@ -410,12 +410,42 @@ public sealed partial class MainPage : Page
 
         if (args.Type == "guest")
         {
-            var guestName = App.Production?.LiveGuests.FirstOrDefault()?.DisplayName
-                ?? configuration.Creators.FirstOrDefault(creator => !string.IsNullOrWhiteSpace(creator.SrtUrl))?.Name;
-            if (guestName is null)
+            // Choose which guest this tile shows: connected guests first, then configured ones.
+            var guestNames = (App.Production?.LiveGuests.Select(live => live.DisplayName) ?? [])
+                .Concat(configuration.Creators.Where(creator => !string.IsNullOrWhiteSpace(creator.SrtUrl)).Select(creator => creator.Name))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (guestNames.Count == 0)
             {
-                AddMessage("No guest is connected yet. Invite a guest and approve them; their camera is added automatically.", InfoBarSeverity.Warning);
+                AddMessage("No guest is connected yet. Invite a guest and approve them, then add the guest source and pick them.", InfoBarSeverity.Warning);
                 return;
+            }
+
+            var guestName = guestNames[0];
+            if (guestNames.Count > 1)
+            {
+                var choice = new ComboBox { Header = "Guest shown in this tile", HorizontalAlignment = HorizontalAlignment.Stretch, SelectedIndex = 0 };
+                foreach (var candidate in guestNames)
+                {
+                    choice.Items.Add(candidate);
+                }
+
+                choice.SelectedIndex = 0;
+                var pick = new ContentDialog
+                {
+                    Title = "Add a guest",
+                    Content = choice,
+                    PrimaryButtonText = "Add",
+                    CloseButtonText = "Cancel",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = Content.XamlRoot,
+                };
+                if (await pick.ShowAsync() != ContentDialogResult.Primary)
+                {
+                    return;
+                }
+
+                guestName = guestNames[Math.Max(0, choice.SelectedIndex)];
             }
 
             layer.SourceName = guestName;
@@ -576,13 +606,22 @@ public sealed partial class MainPage : Page
         var status = Body("");
         var input = new TextBox
         {
-            PlaceholderText = "Write a message",
+            PlaceholderText = "Write a message (Enter sends, Shift+Enter for a new line)",
             AcceptsReturn = true,
             MaxLength = 1000,
             MinHeight = 54,
             TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         var send = ActionButton("Send", null, true);
+        send.VerticalAlignment = VerticalAlignment.Bottom;
+        // The message box takes the row's width (in a horizontal StackPanel it collapsed to nothing).
+        var composer = new Grid { ColumnSpacing = 8, MinWidth = 420 };
+        composer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        composer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(send, 1);
+        composer.Children.Add(input);
+        composer.Children.Add(send);
         var dialog = new ContentDialog
         {
             Title = "Live chat",
@@ -593,12 +632,7 @@ public sealed partial class MainPage : Page
                 {
                     status,
                     transcript,
-                    new StackPanel
-                    {
-                        Orientation = Orientation.Horizontal,
-                        Spacing = 8,
-                        Children = { input, send },
-                    },
+                    composer,
                 },
             },
             PrimaryButtonText = "Close",
@@ -609,7 +643,14 @@ public sealed partial class MainPage : Page
         void RefreshChat()
         {
             messages.Children.Clear();
-            foreach (var message in App.ChatOverlay.Messages)
+            // Guest chat and YouTube chat together, oldest first. (This used to show the on-stream
+            // overlay's copy, which is only filled while live, so messages never appeared.)
+            var lines = App.RelayInvitations.ChatMessages
+                .Select(message => new BroadcastChatLine(message.SenderName, message.Text, message.SentAt))
+                .Concat(App.YouTubeChat.Messages)
+                .OrderBy(message => message.SentAt)
+                .TakeLast(200);
+            foreach (var message in lines)
             {
                 messages.Children.Add(new Border
                 {
@@ -658,8 +699,24 @@ public sealed partial class MainPage : Page
         App.RelayInvitations.ChatParticipantsChanged += OnChatParticipantsChanged;
         App.RelayInvitations.StatusChanged += OnRelayStatusChanged;
         App.YouTubeChat.MessagesChanged += OnYouTubeMessagesChanged;
-        send.Click += async (_, _) =>
+        input.PreviewKeyDown += (_, keyArgs) =>
         {
+            var shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Shift)
+                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+            if (keyArgs.Key == Windows.System.VirtualKey.Enter && !shift && send.IsEnabled)
+            {
+                keyArgs.Handled = true;
+                SendNow();
+            }
+        };
+
+        async void SendNow()
+        {
+            if (string.IsNullOrWhiteSpace(input.Text))
+            {
+                return;
+            }
+
             send.IsEnabled = false;
             try
             {
@@ -678,7 +735,9 @@ public sealed partial class MainPage : Page
                 send.IsEnabled = App.RelayInvitations.IsConnected
                     && App.RelayInvitations.ChatParticipants.Count > 0;
             }
-        };
+        }
+
+        send.Click += (_, _) => SendNow();
 
         RefreshChat();
         try
@@ -2246,11 +2305,142 @@ public sealed partial class MainPage : Page
         joinCard.Children.Add(_requestJoinButton);
         UpdateGuestJoinState();
 
+        RenderGuestShareCard();
+
         var requestsCard = AddCard("Step 3 · Approve guests");
         _pendingRelayRequests = new StackPanel { Spacing = 10 };
         requestsCard.Children.Add(_pendingRelayRequests);
         SetInvitationDisplay(App.RelayInvitations.CurrentInvitation);
         RenderPendingRelayRequests(App.RelayInvitations.PendingRequests);
+    }
+
+    private Action<byte[]>? _guestPreviewHandler;
+    private Action<string, string>? _guestStateHandler;
+
+    /// <summary>
+    /// Guest side: choose what the host sees (a camera or a screen), watch a preview of what is
+    /// being sent, and leave the show. Switching works while on the show, without leaving.
+    /// </summary>
+    private void RenderGuestShareCard()
+    {
+        var card = AddCard("While you're a guest · What to share");
+        card.Children.Add(Body("Choose what the host sees. You can switch at any time while you're on their show; your preview shows exactly what is sent."));
+        var choice = AddComboBox(card, "Share");
+        var options = new List<VortexDQStudio.Services.GuestShare>();
+        var preview = new Image { Width = VortexDQStudio.Services.GuestCameraPublisher.PreviewWidth, Height = VortexDQStudio.Services.GuestCameraPublisher.PreviewHeight, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left };
+        var previewBitmap = new WriteableBitmap(VortexDQStudio.Services.GuestCameraPublisher.PreviewWidth, VortexDQStudio.Services.GuestCameraPublisher.PreviewHeight);
+        preview.Source = previewBitmap;
+        card.Children.Add(new Border
+        {
+            Child = preview,
+            CornerRadius = new CornerRadius(8),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = (Brush)Application.Current.Resources["CardBackgroundFillColorSecondaryBrush"],
+        });
+        var state = Body(App.GuestCameraState.Detail);
+        card.Children.Add(state);
+        var leave = ActionButton("Leave show", null);
+        leave.IsEnabled = App.GuestCamera.IsRunning;
+        card.Children.Add(leave);
+
+        // One subscription at a time: this card is rebuilt whenever the page is shown.
+        if (_guestPreviewHandler is not null) App.GuestCamera.PreviewFrame -= _guestPreviewHandler;
+        if (_guestStateHandler is not null) App.GuestCameraStateChanged -= _guestStateHandler;
+        _guestPreviewHandler = frame => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_currentSection != "Remote Sessions")
+            {
+                return;
+            }
+
+            using (var pixels = previewBitmap.PixelBuffer.AsStream())
+            {
+                pixels.Write(frame, 0, frame.Length);
+            }
+
+            previewBitmap.Invalidate();
+        });
+        _guestStateHandler = (_, detail) =>
+        {
+            state.Text = detail;
+            leave.IsEnabled = App.GuestCamera.IsRunning;
+        };
+        App.GuestCamera.PreviewFrame += _guestPreviewHandler;
+        App.GuestCameraStateChanged += _guestStateHandler;
+
+        leave.Click += async (_, _) =>
+        {
+            leave.IsEnabled = false;
+            try
+            {
+                await App.RelayInvitations.LeaveShowAsync();
+                await App.GuestCamera.EndAsync();
+                state.Text = "You left the show. Paste an invite to join again.";
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or System.Net.WebSockets.WebSocketException)
+            {
+                AddMessage(exception.Message, InfoBarSeverity.Error);
+            }
+        };
+
+        var loading = true;
+        choice.SelectionChanged += async (_, _) =>
+        {
+            if (loading || choice.SelectedIndex < 0 || choice.SelectedIndex >= options.Count)
+            {
+                return;
+            }
+
+            App.GuestShareChoice = options[choice.SelectedIndex];
+            if (App.GuestCamera.IsRunning)
+            {
+                try
+                {
+                    await App.GuestCamera.SwitchAsync(App.GuestShareChoice);
+                }
+                catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+                {
+                    AddMessage(exception.Message, InfoBarSeverity.Error);
+                }
+            }
+        };
+
+        _ = LoadShareOptionsAsync();
+
+        async Task LoadShareOptionsAsync()
+        {
+            var microphone = App.Configuration?.Capture.MicrophoneDevice;
+            try
+            {
+                var devices = await FfmpegService.ListDirectShowDevicesAsync();
+                if (string.IsNullOrWhiteSpace(microphone))
+                {
+                    microphone = devices.Audio.FirstOrDefault();
+                }
+
+                foreach (var camera in devices.Video)
+                {
+                    options.Add(VortexDQStudio.Services.GuestShare.Camera(camera, microphone));
+                    choice.Items.Add($"Camera: {camera}");
+                }
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or TimeoutException
+                or FileNotFoundException or System.ComponentModel.Win32Exception)
+            {
+                state.Text = $"Cameras could not be listed: {exception.Message}";
+            }
+
+            foreach (var display in CaptureDisplayService.GetDisplays())
+            {
+                options.Add(VortexDQStudio.Services.GuestShare.ScreenOf(new ScreenCaptureRegion(display.X, display.Y, display.Width, display.Height), microphone));
+                choice.Items.Add($"Screen: {display.DisplayName} ({display.Width}×{display.Height})");
+            }
+
+            var current = App.GuestShareChoice ?? App.GuestCamera.CurrentShare;
+            var index = current is null ? 0 : options.FindIndex(option => option == current);
+            choice.SelectedIndex = options.Count == 0 ? -1 : Math.Max(0, index);
+            loading = false;
+        }
     }
 
     private void UpdateGuestJoinState()

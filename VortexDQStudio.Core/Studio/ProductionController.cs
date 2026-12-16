@@ -108,7 +108,7 @@ public sealed class ProductionController : IAsyncDisposable
             _liveGuests[grant.GuestClientId] = grant;
         }
 
-        Notice?.Invoke($"{grant.DisplayName} joined. Their camera appears as soon as it connects.", true);
+        Notice?.Invoke($"{grant.DisplayName} joined. Their camera appears as soon as it connects.", false);
         return ApplyConfigurationAsync(cancellationToken);
     }
 
@@ -123,6 +123,54 @@ public sealed class ProductionController : IAsyncDisposable
         }
 
         return ApplyConfigurationAsync(cancellationToken);
+    }
+
+    /// <summary>Renames a connected guest on the show (their tile label and the guest list).</summary>
+    public Task RenameLiveGuestAsync(string guestClientId, string newName, CancellationToken cancellationToken = default)
+    {
+        var name = (newName ?? "").Trim();
+        if (name.Length is 0 or > 64 || name.Any(char.IsControl))
+        {
+            throw new ArgumentException("Choose a name of 1 to 64 characters.", nameof(newName));
+        }
+
+        lock (_liveGuestLock)
+        {
+            if (!_liveGuests.TryGetValue(guestClientId, out var grant))
+            {
+                throw new InvalidOperationException("That guest is no longer connected.");
+            }
+
+            if (_liveGuests.Values.Any(other => other.GuestClientId != guestClientId && string.Equals(other.DisplayName, name, StringComparison.OrdinalIgnoreCase))
+                || _configuration().Creators.Any(creator => string.Equals(creator.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new ArgumentException("Another guest already uses that name.", nameof(newName));
+            }
+
+            _liveGuests[guestClientId] = grant with { DisplayName = name };
+        }
+
+        return ApplyConfigurationAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Puts one guest on air large (the host's manual pick). Takes over from the AutoDirector
+    /// until it is resumed, like selecting a scene by hand.
+    /// </summary>
+    public void ShowGuest(string guestName)
+    {
+        if (!Roster.OnAirGuests.Contains(guestName))
+        {
+            throw new InvalidOperationException($"{guestName} is not on air yet: their camera has not connected.");
+        }
+
+        var shot = new Shot(ShotKind.Speaker, guestName, [guestName]);
+        if (Director.Preferences.Enabled)
+        {
+            Director.SelectManually(shot);
+        }
+
+        RequestProgram(BuildShot(shot, _configuration()), $"host picked {guestName}");
     }
 
     public event Action<string, bool>? Notice;

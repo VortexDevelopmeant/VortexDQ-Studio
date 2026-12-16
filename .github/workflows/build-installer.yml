@@ -6,6 +6,7 @@ name: Build installer
 
 on:
   workflow_dispatch:
+  pull_request:          # every pull request gets a real Windows build and test run
   push:
     tags: ['v*']
 
