@@ -458,6 +458,9 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
             guestClientId,
             cancellation => guestToken(service, invite.Code, guestClientId, cancellation),
             cancellationToken).ConfigureAwait(false);
+        // Connecting replaces the previous connection through DisconnectAsync, which ends any guest
+        // session; this connection is the guest session.
+        IsGuestSession = true;
         await RequestToJoinAsync(shareText, name, cancellationToken).ConfigureAwait(false);
     }
 

@@ -105,19 +105,59 @@ public sealed class RelayControlClient : IAsyncDisposable
         }
 
         ValidateTokenFormat(tokenProvider());
-        await DisconnectAsync().ConfigureAwait(false);
-        var lifetime = new CancellationTokenSource();
-        var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_sync)
+
+        // One connect at a time. Two overlapping connects (automatic reconnection and a click on
+        // Connect) each started a reconnect loop; the first was orphaned, never stopped, and the
+        // two loops kept replacing each other at the relay under the same client ID.
+        await _connectGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Task firstAttemptTask;
+        CancellationTokenRegistration registration;
+        try
         {
-            _lifetime = lifetime;
-            ClientId = clientId;
+            // The same relay and client ID is already connecting or connected: join that attempt
+            // instead of tearing it down (tearing it down is what made two callers fight).
+            var key = $"{uri.AbsoluteUri}|{clientId}";
+            lock (_sync)
+            {
+                if (_lifetime is { IsCancellationRequested: false } && _connectionKey == key && _firstAttempt is { } inProgress
+                    && State is not RelayConnectionState.Failed and not RelayConnectionState.Disconnected)
+                {
+                    registration = default;
+                    firstAttemptTask = inProgress;
+                    goto Joined;
+                }
+            }
+
+            await DisconnectAsync().ConfigureAwait(false);
+            var lifetime = new CancellationTokenSource();
+            var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_sync)
+            {
+                _lifetime = lifetime;
+                ClientId = clientId;
+                _connectionKey = key;
+                _firstAttempt = firstAttempt.Task;
+                _supervisor = Task.Run(() => SuperviseAsync(uri, clientId, tokenProvider, firstAttempt, lifetime.Token));
+            }
+
+            registration = cancellationToken.Register(() => firstAttempt.TrySetCanceled(cancellationToken));
+            firstAttemptTask = firstAttempt.Task;
+        Joined:;
+        }
+        finally
+        {
+            _connectGate.Release();
         }
 
-        _supervisor = Task.Run(() => SuperviseAsync(uri, clientId, tokenProvider, firstAttempt, lifetime.Token));
-        using var registration = cancellationToken.Register(() => firstAttempt.TrySetCanceled(cancellationToken));
-        await firstAttempt.Task.ConfigureAwait(false);
+        using (registration)
+        {
+            await firstAttemptTask.ConfigureAwait(false);
+        }
     }
+
+    private readonly SemaphoreSlim _connectGate = new(1, 1);
+    private string? _connectionKey;
+    private Task? _firstAttempt;
 
     /// <summary>Checks that a pasted value can be a relay-signed token before it is used or saved.</summary>
     public static void ValidateTokenFormat(string? token)

@@ -150,6 +150,43 @@ public sealed class AccountRelayTests : IDisposable
     }
 
     [Fact]
+    public async Task OverlappingConnectsSettleIntoOneStableConnection()
+    {
+        // Regression: automatic reconnection plus a click on Connect left two reconnect loops
+        // running under one client ID, and they replaced each other at the relay forever.
+        using var host = await SignedInAsync("race-host@example.com");
+        await using var studio = Coordinator();
+        var states = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        studio.StatusChanged += (state, _) => states.Enqueue(state);
+        await Task.WhenAll(
+            studio.ConnectWithCredentialsAsync(Endpoint, "studio-race1", token => host.GetRelayTokenAsync("studio-race1", token)),
+            studio.ConnectWithCredentialsAsync(Endpoint, "studio-race1", token => host.GetRelayTokenAsync("studio-race1", token)));
+        Assert.True(studio.IsConnected);
+        while (states.TryDequeue(out _))
+        {
+        }
+
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        Assert.True(studio.IsConnected);
+        Assert.DoesNotContain(states, state => state is "reconnecting" or "connecting" or "failed");
+    }
+
+    [Fact]
+    public async Task AJoinedGuestStaysAGuestSession()
+    {
+        using var host = await SignedInAsync("flag-host@example.com");
+        await using var studio = Coordinator();
+        await studio.ConnectWithCredentialsAsync(Endpoint, "studio-flag1", token => host.GetRelayTokenAsync("studio-flag1", token));
+        var invitation = await studio.CreateAccountInvitationAsync("studio-flag1", new Uri(Endpoint),
+            (digest, expires, token) => host.RegisterRelayInviteAsync("studio-flag1", digest, expires, token));
+        await using var guest = Coordinator();
+        await guest.JoinWithInviteAsync(invitation.ShareText, "Flag Guest", GuestToken);
+        Assert.True(guest.IsGuestSession); // the host's automatic relay connection must leave it alone
+        await guest.LeaveShowAsync();
+        Assert.False(guest.IsGuestSession);
+    }
+
+    [Fact]
     public async Task TheRelayRefusesTokensItDidNotIssue()
     {
         using var host = await SignedInAsync("owner@example.com");
