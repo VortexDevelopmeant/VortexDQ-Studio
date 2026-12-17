@@ -240,7 +240,8 @@ public static class ComposerArguments
 
             if (preview.Width != width || preview.Height != height)
             {
-                filter.Append("scale=").Append(preview.Width).Append(':').Append(preview.Height).Append(',');
+                // The preview is a monitor, not the program: the cheapest scaler is plenty for it.
+                filter.Append("scale=").Append(preview.Width).Append(':').Append(preview.Height).Append(":flags=fast_bilinear,");
             }
 
             if (plan.MeasureLatency)
