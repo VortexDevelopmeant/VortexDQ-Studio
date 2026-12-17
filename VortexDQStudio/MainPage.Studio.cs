@@ -1373,12 +1373,14 @@ public sealed partial class MainPage
             });
             var detail = guest.Connection == ParticipantConnection.Connected
                 ? $"{guest.FramesPerSecond:0} fps · audio buffer {guest.AudioBufferedMilliseconds} ms" + (guest.Reconnects > 0 ? $" · {guest.Reconnects} reconnects" : "")
-                : guest.LastError ?? "Waiting for the guest's feed.";
+                : guest.LastError is { Length: > 0 } lastError
+                    ? GuestCameraPublisher.Explain(lastError, GuestShareKind.Camera)
+                    : "Waiting for the guest's camera.";
             var info = Body(detail);
             info.FontSize = 11;
             info.Opacity = 0.7;
             row.Children.Add(info);
-            var breakSwitch = new ToggleSwitch { IsOn = onBreak, OnContent = "On break", OffContent = "On air", MinWidth = 0 };
+            var breakSwitch = new ToggleSwitch { Header = "Break", IsOn = onBreak, OnContent = "On break (muted)", OffContent = "Off", MinWidth = 0 };
             var name = guest.Name;
             breakSwitch.Toggled += async (_, _) =>
             {

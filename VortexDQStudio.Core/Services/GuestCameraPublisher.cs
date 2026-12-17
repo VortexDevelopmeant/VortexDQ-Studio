@@ -219,7 +219,7 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
     }
 
     /// <summary>A plain explanation of why sending stopped, from FFmpeg's messages.</summary>
-    internal static string Explain(string diagnostics, GuestShareKind kind)
+    public static string Explain(string diagnostics, GuestShareKind kind)
     {
         var text = diagnostics ?? "";
         bool Has(params string[] values) => values.Any(value => text.Contains(value, StringComparison.OrdinalIgnoreCase));
@@ -240,6 +240,11 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
             return "The chosen microphone was not found or is in use. Pick another microphone.";
         }
 
+        if (Has("Error opening input") && Has("I/O error") && !Has("dshow", "video=", "audio="))
+        {
+            return "Can't reach the media server (UDP port 8890). Open Settings › Quick fixes and run the connection test.";
+        }
+
         if (Has("Connection setup failure", "connection timed out", "Connection timed out", "Network is unreachable", "No route to host", "Failed to resolve", "getaddrinfo"))
         {
             return "Could not reach the media server (UDP port 8890). Open Settings › Quick fixes and run the connection test.";
@@ -254,7 +259,7 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
         return string.IsNullOrEmpty(last) ? "Sending stopped unexpectedly." : $"Sending stopped: {last}";
     }
 
-    internal static string Redact(string text) =>
+    public static string Redact(string text) =>
         Regex.Replace(text ?? "", @"srt://\S+", "[media server]");
 
     private async Task RunAsync(string publishUrl, GuestShare share, string encoder, CancellationToken token)

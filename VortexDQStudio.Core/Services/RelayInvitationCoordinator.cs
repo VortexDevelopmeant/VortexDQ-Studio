@@ -452,6 +452,7 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
 
         var guestClientId = "guest-" + Guid.NewGuid().ToString("N");
         var service = AccountRelay.ServiceFor(invite.RelayEndpoint);
+        IsGuestSession = true;
         await ConnectWithCredentialsAsync(
             invite.RelayEndpoint.AbsoluteUri,
             guestClientId,
@@ -499,8 +500,19 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
 
     public DateTimeOffset? TokenExpiresAt => _client.TokenExpiresAt;
 
+    /// <summary>
+    /// True while this computer takes part in another studio's show as a guest (from joining
+    /// with an invite until leaving, being removed or disconnecting). The host's automatic relay
+    /// connection must not replace a guest session.
+    /// </summary>
+    public bool IsGuestSession { get; private set; }
+
+    /// <summary>Which client ID the relay connection speaks as ("" when not connected).</summary>
+    public string ConnectedClientId => _client.IsConnected ? _client.ClientId : "";
+
     public async Task DisconnectAsync()
     {
+        IsGuestSession = false;
         await _client.DisconnectAsync().ConfigureAwait(false);
         var source = _tokenSource;
         _tokenSource = null;
@@ -713,6 +725,7 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
             }
         }
 
+        IsGuestSession = false;
         NotifyChatParticipantsChanged();
         SetJoinStatus("left", "You left the show. Paste an invite to join again.");
     }
@@ -829,6 +842,7 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
             }
 
             var reason = TryGetString(data, "reason", out var text) && text.Length <= 200 ? text : "";
+            IsGuestSession = false;
             NotifyChatParticipantsChanged();
             SetJoinStatus("removed", reason.Length > 0 ? $"The host removed you from the show: {reason}" : "The host removed you from the show.");
             RemovedByHost?.Invoke(reason);
