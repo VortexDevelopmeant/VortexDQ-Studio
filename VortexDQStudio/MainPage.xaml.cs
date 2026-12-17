@@ -331,6 +331,7 @@ public sealed partial class MainPage : Page
         }
 
         _currentSection = section;
+        UpdatePreviewVisibility();
         PageContent.Children.Clear();
         PageScrollViewer.Visibility = section == "Studio" ? Visibility.Collapsed : Visibility.Visible;
         StudioWorkspace.Visibility = section == "Studio" ? Visibility.Visible : Visibility.Collapsed;

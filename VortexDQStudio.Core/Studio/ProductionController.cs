@@ -195,6 +195,9 @@ public sealed class ProductionController : IAsyncDisposable
 
     public Task StopPreviewAsync() => Engine.StopAsync();
 
+    /// <summary>True while the preview cannot be seen; see <see cref="BuildSettingsAsync"/>.</summary>
+    public bool PreviewInBackground { get; set; }
+
     /// <summary>
     /// A stream quality used instead of the saved one for the current broadcast (set when the
     /// upload cannot carry the saved quality). Never written to the configuration file.
@@ -317,7 +320,22 @@ public sealed class ProductionController : IAsyncDisposable
             previewFps = Math.Min(previewFps, refresh);
         }
 
-        var preview = new PreviewSpec(capture.PreviewWidth, capture.PreviewHeight, previewFps);
+        var previewWidth = capture.PreviewWidth;
+        var previewHeight = capture.PreviewHeight;
+        if (PreviewInBackground)
+        {
+            // Nobody can see the preview (app minimized or another page open): keep it alive at
+            // 5 fps and 640 px wide so the screen is not captured and composed at full rate for
+            // nothing. Streams and recordings have their own encode branch and are unaffected.
+            previewFps = Math.Min(previewFps, 5);
+            if (previewWidth > 640)
+            {
+                previewHeight = Math.Max(2, (int)Math.Round(previewHeight * 640.0 / previewWidth / 2) * 2);
+                previewWidth = 640;
+            }
+        }
+
+        var preview = new PreviewSpec(previewWidth, previewHeight, previewFps);
         var broadcast = configuration.Broadcast;
         if (StreamQualityOverride is { } stream)
         {

@@ -1244,6 +1244,68 @@ public sealed partial class MainPage
         StudioStateDot.Fill = (Brush)Application.Current.Resources[live || recording ? "VortexDangerTextBrush" : "VortexSuccessBrush"];
     }
 
+    private bool _windowMinimized;
+    private bool _previewVisibilityHooked;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _previewVisibilityDebounce;
+
+    /// <summary>
+    /// Drops the preview to a low rate while it cannot be seen (window minimized or another page
+    /// open) and restores it when the Studio is visible again. Debounced so quick page flips do
+    /// not restart the composer each time.
+    /// </summary>
+    private void UpdatePreviewVisibility()
+    {
+        if (!_previewVisibilityHooked && App.Window?.AppWindow is { } appWindow)
+        {
+            _previewVisibilityHooked = true;
+            appWindow.Changed += (sender, _) =>
+            {
+                var minimized = sender.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+                if (minimized != _windowMinimized)
+                {
+                    _windowMinimized = minimized;
+                    UpdatePreviewVisibility();
+                }
+            };
+        }
+
+        _previewVisibilityDebounce ??= DispatcherQueue.CreateTimer();
+        _previewVisibilityDebounce.Stop();
+        _previewVisibilityDebounce.Interval = TimeSpan.FromMilliseconds(1500);
+        _previewVisibilityDebounce.IsRepeating = false;
+        _previewVisibilityDebounce.Tick -= ApplyPreviewVisibility;
+        _previewVisibilityDebounce.Tick += ApplyPreviewVisibility;
+        _previewVisibilityDebounce.Start();
+    }
+
+    private async void ApplyPreviewVisibility(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (Production is not { } production)
+        {
+            return;
+        }
+
+        var background = _windowMinimized || _currentSection != "Studio";
+        if (production.PreviewInBackground == background)
+        {
+            return;
+        }
+
+        production.PreviewInBackground = background;
+        App.WriteDebugLog(background ? "preview: background (low rate)" : "preview: visible (full rate)");
+        if (production.Engine.IsRunning)
+        {
+            try
+            {
+                await production.ApplyConfigurationAsync();
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or InvalidDataException)
+            {
+                App.WriteDebugLog($"preview: rate change failed: {exception.Message}");
+            }
+        }
+    }
+
     private StreamHealthGuard? _healthGuard;
     private DateTimeOffset _lastHealthSample = DateTimeOffset.MinValue;
     private bool _healthAdjusting;
