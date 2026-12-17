@@ -142,7 +142,11 @@ public sealed partial class MainPage
         _usageSampler ??= new SystemUsageSampler();
         _studioTimer = DispatcherQueue.CreateTimer();
         _studioTimer.Interval = TimeSpan.FromSeconds(1);
-        _studioTimer.Tick += (_, _) => RefreshStudioStatus();
+        _studioTimer.Tick += (_, _) =>
+        {
+            GuardStreamHealth();
+            RefreshStudioStatus();
+        };
         _studioTimer.Start();
     }
 
@@ -1238,6 +1242,74 @@ public sealed partial class MainPage
 
         StudioStateBadge.Text = live && recording ? "LIVE · REC" : live ? "LIVE" : recording ? "REC" : running ? "Preview" : "Off";
         StudioStateDot.Fill = (Brush)Application.Current.Resources[live || recording ? "VortexDangerTextBrush" : "VortexSuccessBrush"];
+    }
+
+    private StreamHealthGuard? _healthGuard;
+    private DateTimeOffset _lastHealthSample = DateTimeOffset.MinValue;
+    private bool _healthAdjusting;
+
+    /// <summary>
+    /// "Keep my stream smooth": while live, samples the stream's health every 2 s and, when it
+    /// stays unhealthy, moves this stream to the next lower preset (the saved choice is kept).
+    /// Runs on every page, not only while the Studio is shown.
+    /// </summary>
+    private async void GuardStreamHealth()
+    {
+        if (Production is not { } production || !production.Engine.IsBroadcasting || App.Configuration is not { } configuration)
+        {
+            _healthGuard = null;
+            return;
+        }
+
+        var broadcast = configuration.Broadcast;
+        var now = DateTimeOffset.UtcNow;
+        if (!broadcast.KeepStreamSmooth || _healthAdjusting || now - _lastHealthSample < TimeSpan.FromSeconds(2))
+        {
+            return;
+        }
+
+        _lastHealthSample = now;
+        _healthGuard ??= new StreamHealthGuard(production.StreamQualityOverride
+            ?? QualityPresets.Streaming.Where(preset => preset.BitrateKbps <= broadcast.VideoBitrateKbps).OrderByDescending(preset => preset.BitrateKbps).FirstOrDefault()
+            ?? QualityPresets.Streaming[0]);
+        var metrics = production.Engine.Metrics;
+        var composer = metrics.ComposerMetrics;
+        var broadcasts = metrics.Outputs.Where(output => output.Kind == VortexDQStudio.Production.Outputs.OutputKind.Broadcast).ToList();
+        var sample = new StreamHealthSample(
+            now,
+            composer?.Speed,
+            composer?.DroppedFrames ?? 0,
+            composer?.DuplicatedFrames ?? 0,
+            Math.Min(60, _healthGuard.Current.Fps),
+            broadcasts.Count == 0 ? 0 : broadcasts.Max(output => output.QueuedMilliseconds),
+            broadcasts.Sum(output => output.Resyncs));
+        if (_healthGuard.Observe(sample) is not { } action)
+        {
+            return;
+        }
+
+        App.WriteDebugLog($"stream health: {action.Reason} -> {action.Preset.Id}");
+        if (action.Preset == production.StreamQualityOverride || (production.StreamQualityOverride is null && action.Preset.BitrateKbps >= broadcast.VideoBitrateKbps))
+        {
+            ShowStudioMessage(action.Reason, InfoBarSeverity.Warning);
+            return;
+        }
+
+        _healthAdjusting = true;
+        try
+        {
+            production.StreamQualityOverride = action.Preset;
+            await production.ApplyConfigurationAsync();
+            ShowStudioMessage($"Stream lowered to {action.Preset.Label} ({action.Preset.Height}p{action.Preset.Fps}) to stay smooth. {action.Reason}", InfoBarSeverity.Warning);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or ArgumentException or InvalidDataException)
+        {
+            ShowStudioMessage($"The stream quality could not be lowered automatically: {exception.Message}", InfoBarSeverity.Error);
+        }
+        finally
+        {
+            _healthAdjusting = false;
+        }
     }
 
     private void RefreshStudioStatus()
