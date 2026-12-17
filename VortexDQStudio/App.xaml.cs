@@ -98,51 +98,8 @@ public partial class App : Application
 
         RelayInvitations.MediaGrantReceived += async grant =>
         {
-            var capture = Configuration?.Capture;
-            var webcam = capture?.WebcamDevice;
-            var microphone = capture?.MicrophoneDevice;
-            try
-            {
-                if (string.IsNullOrWhiteSpace(webcam) || string.IsNullOrWhiteSpace(microphone))
-                {
-                    // Nothing chosen yet: a guest should only have to ask to join, so use the
-                    // first camera and microphone this computer has.
-                    var devices = await FfmpegService.ListDirectShowDevicesAsync();
-                    webcam = string.IsNullOrWhiteSpace(webcam) ? devices.Video.FirstOrDefault() : webcam;
-                    microphone = string.IsNullOrWhiteSpace(microphone) ? devices.Audio.FirstOrDefault() : microphone;
-                }
-
-                // The guest's choice under Invites & Guests › What to share; the camera by default.
-                var share = GuestShareChoice
-                    ?? (string.IsNullOrWhiteSpace(webcam) ? null : GuestShare.Camera(webcam, microphone));
-                if (share is null)
-                {
-                    WriteDebugLog("guest grant received, but this computer has no camera");
-                    GuestCameraState = ("error", "No camera was found. Choose a screen to share under What to share.");
-                    GuestCameraStateChanged?.Invoke(GuestCameraState.State, GuestCameraState.Detail);
-                    return;
-                }
-
-                // The Studio preview holds the camera and microphone; a webcam can only be opened
-                // by one program, so release them before sending to the host.
-                if (Production is { Engine.IsRunning: true } production)
-                {
-                    await production.StopPreviewAsync();
-                }
-
-                if (GuestCamera.IsRunning)
-                {
-                    await GuestCamera.EndAsync();
-                }
-
-                GuestCamera.Start(grant.PublishUrl, share, capture?.VideoEncoder ?? "h264_nvenc");
-            }
-            catch (Exception exception) when (
-                exception is InvalidOperationException or IOException or TimeoutException or FileNotFoundException
-                    or VortexDQ.Studio.Auth.VortexDQAuthException)
-            {
-                WriteDebugLog($"guest camera could not start: {exception.Message}");
-            }
+            LastGuestGrant = grant;
+            await StartGuestSendingAsync(GuestShareChoice);
         };
         GuestCamera.StateChanged += (state, detail) =>
         {
@@ -157,7 +114,11 @@ public partial class App : Application
         };
 
         // Guest side: the host removed us. Host side: a guest left or was removed.
-        RelayInvitations.RemovedByHost += async _ => await GuestCamera.EndAsync();
+        RelayInvitations.RemovedByHost += async _ =>
+        {
+            LastGuestGrant = null;
+            await GuestCamera.EndAsync();
+        };
         RelayInvitations.GuestDeparted += (clientId, why) => DispatcherQueue?.TryEnqueue(async () =>
         {
             if (Production is { } production)
@@ -239,6 +200,77 @@ public partial class App : Application
         finally
         {
             Interlocked.Exchange(ref _relayAutoConnecting, 0);
+        }
+    }
+
+    /// <summary>Guest side: the host's latest approval (where to send), kept so switching what is shared can start sending.</summary>
+    public static GuestMediaGrant? LastGuestGrant { get; private set; }
+
+    /// <summary>
+    /// Guest side: sends to the approving host. Uses the guest's choice, else the selected or first
+    /// camera, else the primary screen (a guest without a camera still appears on the show).
+    /// </summary>
+    internal static async Task StartGuestSendingAsync(GuestShare? choice)
+    {
+        if (LastGuestGrant is not { } grant || !RelayInvitations.IsGuestSession)
+        {
+            return;
+        }
+
+        var capture = Configuration?.Capture;
+        try
+        {
+            var share = choice;
+            if (share is null)
+            {
+                var webcam = capture?.WebcamDevice;
+                var microphone = capture?.MicrophoneDevice;
+                if (string.IsNullOrWhiteSpace(webcam) || string.IsNullOrWhiteSpace(microphone))
+                {
+                    var devices = await FfmpegService.ListDirectShowDevicesAsync();
+                    webcam = string.IsNullOrWhiteSpace(webcam) ? devices.Video.FirstOrDefault() : webcam;
+                    microphone = string.IsNullOrWhiteSpace(microphone) ? devices.Audio.FirstOrDefault() : microphone;
+                }
+
+                share = !string.IsNullOrWhiteSpace(webcam)
+                    ? GuestShare.Camera(webcam, microphone)
+                    : CaptureDisplayService.GetDisplays().OrderByDescending(display => display.IsPrimary).FirstOrDefault() is { } screen
+                        ? GuestShare.ScreenOf(new ScreenCaptureRegion(screen.X, screen.Y, screen.Width, screen.Height), microphone)
+                        : null;
+                if (share is { Kind: GuestShareKind.Screen })
+                {
+                    WriteDebugLog("guest: no camera on this computer; sharing the primary screen");
+                }
+            }
+
+            if (share is null)
+            {
+                GuestCameraState = ("error", "No camera or screen was found to share. Choose one under What to share.");
+                DispatcherQueue?.TryEnqueue(() => GuestCameraStateChanged?.Invoke(GuestCameraState.State, GuestCameraState.Detail));
+                return;
+            }
+
+            // The Studio preview holds the camera and microphone; a webcam can only be opened by
+            // one program, so release them before sending to the host.
+            if (Production is { Engine.IsRunning: true } production)
+            {
+                await production.StopPreviewAsync();
+            }
+
+            if (GuestCamera.IsRunning)
+            {
+                await GuestCamera.EndAsync();
+            }
+
+            GuestCamera.Start(grant.PublishUrl, share, capture?.VideoEncoder ?? "h264_nvenc");
+        }
+        catch (Exception exception) when (
+            exception is InvalidOperationException or IOException or TimeoutException or FileNotFoundException
+                or ArgumentException or System.ComponentModel.Win32Exception or VortexDQ.Studio.Auth.VortexDQAuthException)
+        {
+            WriteDebugLog($"guest sending could not start: {exception.Message}");
+            GuestCameraState = ("error", $"Sending could not start: {exception.Message}");
+            DispatcherQueue?.TryEnqueue(() => GuestCameraStateChanged?.Invoke(GuestCameraState.State, GuestCameraState.Detail));
         }
     }
 
