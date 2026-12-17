@@ -375,6 +375,13 @@ public sealed class BroadcastConfiguration
     [JsonPropertyName("match_quality_to_upload")]
     public bool MatchQualityToUpload { get; set; } = true;
 
+    /// <summary>
+    /// While live, lower the quality one step when the stream stays unhealthy (the PC cannot
+    /// encode in real time, frames are dropped, or the upload backs up). Never raises it.
+    /// </summary>
+    [JsonPropertyName("keep_stream_smooth")]
+    public bool KeepStreamSmooth { get; set; } = true;
+
     /// <summary>Advanced: keep the stream encoder running while previewing so Go Live needs no hand-over.</summary>
     [JsonPropertyName("keep_encoder_ready")]
     public bool KeepEncoderReady { get; set; }

@@ -580,6 +580,9 @@ public sealed partial class MainPage
         SettingToggle(quality, "Match quality to my upload", broadcast.MatchQualityToUpload, "On: checks your upload when you go live and steps down if needed", "Off: always streams at the quality above",
             value => SaveSettingAsync(() => broadcast.MatchQualityToUpload = value, () => broadcast.MatchQualityToUpload = !value,
                 value ? "The upload is checked each time you go live." : "The stream always uses the quality above."));
+        SettingToggle(quality, "Keep my stream smooth", broadcast.KeepStreamSmooth, "On: lowers the quality while live if your PC or upload falls behind", "Off: never changes the quality while live",
+            value => SaveSettingAsync(() => broadcast.KeepStreamSmooth = value, () => broadcast.KeepStreamSmooth = !value,
+                value ? "The stream steps down automatically if it starts to lag." : "The stream keeps its quality while live."));
         quality.Children.Add(Body("When you go live, the Studio measures your upload (a few seconds) and, if the quality above would not fit once for every platform, uses the best preset that does for that stream, so viewers never buffer. It never raises the quality and never changes your saved choice."));
 
         RenderBroadcastSettings();

@@ -2403,6 +2403,11 @@ public sealed partial class MainPage : Page
                     AddMessage(exception.Message, InfoBarSeverity.Error);
                 }
             }
+            else
+            {
+                // Approved but not sending yet (for example no camera): start with this choice.
+                await App.StartGuestSendingAsync(App.GuestShareChoice);
+            }
         };
 
         _ = LoadShareOptionsAsync();
@@ -2440,6 +2445,15 @@ public sealed partial class MainPage : Page
             var index = current is null ? 0 : options.FindIndex(option => option == current);
             choice.SelectedIndex = options.Count == 0 ? -1 : Math.Max(0, index);
             loading = false;
+            // What the box shows is what is shared: the first entry counts as a choice too.
+            if (choice.SelectedIndex >= 0 && App.GuestShareChoice is null)
+            {
+                App.GuestShareChoice = options[choice.SelectedIndex];
+                if (!App.GuestCamera.IsRunning)
+                {
+                    await App.StartGuestSendingAsync(App.GuestShareChoice);
+                }
+            }
         }
     }
 

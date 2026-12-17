@@ -145,6 +145,7 @@ public static class SettingsCatalog
         new("Audio", "Noise suppression", "noise reduction denoise background hiss fan", false),
         new("Streaming", "Where to stream", "platform destination youtube twitch rtmp custom stream key server", false),
         new("Streaming", "Stream quality", "quality preset resolution bitrate low balanced high best", false),
+        new("Streaming", "Keep my stream smooth", "lag stutter smooth buffering automatic quality performance drop frames", false, "Stream quality"),
         new("Streaming", "Connect YouTube", "youtube google account broadcast create select", false, "Where to stream"),
         new("Streaming", "Connect Twitch", "twitch login stream key", false, "Where to stream"),
         new("Streaming", "More platforms (multistream)", "multistream additional destinations several platforms", false, "Where to stream"),
