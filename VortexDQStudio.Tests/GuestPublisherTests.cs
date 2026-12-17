@@ -9,6 +9,7 @@ public sealed class GuestPublisherTests
     [InlineData("srt://srt.vortexdq.com:8890?streamid=x: Connection setup failure: connection timed out", "Quick fixes")]
     [InlineData("[srt @ 0x1] Connection to srt://host failed: Connection rejected", "refused your pass")]
     [InlineData("[dshow @ 0x1] Could not find audio only device with name [Mic] among source devices of type audio.", "microphone")]
+    [InlineData("srt://srt.vortexdq.com:8890?streamid=read:x: Error opening input files: I/O error", "UDP port 8890")]
     public void FailuresAreExplainedInPlainWords(string ffmpeg, string expected) =>
         Assert.Contains(expected, GuestCameraPublisher.Explain(ffmpeg, GuestShareKind.Camera), StringComparison.Ordinal);
 

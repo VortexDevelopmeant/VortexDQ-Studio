@@ -122,6 +122,7 @@ public sealed partial class MainPage
             try
             {
                 await login.SignInAsync();
+                _ = App.EnsureRelayConnectedAsync(); // invites and guests work right after signing in
                 try
                 {
                     await login.GetUserAsync();

@@ -169,6 +169,79 @@ public partial class App : Application
         });
     }
 
+    private static Microsoft.UI.Dispatching.DispatcherQueueTimer? _relayKeepAlive;
+    private static int _relayAutoConnecting;
+    private static DateTimeOffset _relayDownSince = DateTimeOffset.MaxValue;
+
+    /// <summary>
+    /// Keeps a signed-in studio connected to the VortexDQ account relay all the time, so invites
+    /// and guests work without pressing Connect. Never touches a guest session or a custom relay.
+    /// </summary>
+    private static void StartRelayKeepAlive()
+    {
+        _ = EnsureRelayConnectedAsync();
+        _relayKeepAlive = DispatcherQueue.CreateTimer();
+        _relayKeepAlive.Interval = TimeSpan.FromSeconds(20);
+        _relayKeepAlive.Tick += (_, _) =>
+        {
+            if (RelayInvitations.IsConnected || RelayInvitations.IsGuestSession)
+            {
+                _relayDownSince = DateTimeOffset.MaxValue;
+                return;
+            }
+
+            // The relay client retries by itself after a drop; step in only when it stays down.
+            var now = DateTimeOffset.UtcNow;
+            if (_relayDownSince == DateTimeOffset.MaxValue)
+            {
+                _relayDownSince = now;
+            }
+
+            if (now - _relayDownSince >= TimeSpan.FromSeconds(40))
+            {
+                _relayDownSince = now;
+                _ = EnsureRelayConnectedAsync();
+            }
+        };
+        _relayKeepAlive.Start();
+    }
+
+    /// <summary>Connects to the account relay as this studio when signed in and not already connected.</summary>
+    internal static async Task EnsureRelayConnectedAsync()
+    {
+        var remote = Configuration?.RemoteSessions;
+        if (remote is null || !Login.IsSignedIn || RelayInvitations.IsConnected || RelayInvitations.IsGuestSession
+            || remote.RelayMode == RemoteSessionConfiguration.CustomRelayMode
+            || Interlocked.Exchange(ref _relayAutoConnecting, 1) == 1)
+        {
+            return;
+        }
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(remote.ClientId))
+            {
+                remote.ClientId = $"studio-{Guid.NewGuid():N}";
+                ConfigurationStore?.Save(Configuration!);
+            }
+
+            var clientId = remote.ClientId;
+            await RelayInvitations.ConnectWithCredentialsAsync(remote.RelayEndpoint, clientId,
+                cancellation => Login.GetRelayTokenAsync(clientId, cancellation));
+            WriteDebugLog("relay: connected automatically");
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException or InvalidDataException
+            or System.Net.WebSockets.WebSocketException or HttpRequestException or OperationCanceledException
+            or ArgumentException or VortexDQ.Studio.Auth.VortexDQAuthException or UnauthorizedAccessException)
+        {
+            WriteDebugLog($"relay: automatic connection failed: {exception.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _relayAutoConnecting, 0);
+        }
+    }
+
     /// <summary>Guest side: what this computer shares with a host (null: the selected camera).</summary>
     public static GuestShare? GuestShareChoice { get; set; }
 
@@ -377,6 +450,7 @@ public partial class App : Application
             }
 
             ConfigureGuestMedia();
+            StartRelayKeepAlive();
 
             reportStatus(
                 StreamingEnginePath is null ? "Streaming engine not found" : "Streaming engine ready",
