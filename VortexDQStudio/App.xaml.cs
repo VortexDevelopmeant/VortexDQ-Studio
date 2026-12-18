@@ -99,7 +99,17 @@ public partial class App : Application
         RelayInvitations.MediaGrantReceived += async grant =>
         {
             LastGuestGrant = grant;
+            WriteDebugLog("guest: approved by the host; starting to send");
+            _ = RelayInvitations.ReportToHostAsync("starting", $"Approved. Starting to send (app {CurrentVersion}).");
             await StartGuestSendingAsync(GuestShareChoice);
+        };
+
+        // Host side: what an approved guest reports about its own sending.
+        RelayInvitations.GuestStatusReported += (clientId, state, detail) =>
+        {
+            WriteDebugLog($"guest {clientId} reports {state}: {detail}");
+            GuestReports[clientId] = (state, detail, DateTimeOffset.UtcNow);
+            DispatcherQueue?.TryEnqueue(() => GuestReportsChanged?.Invoke());
         };
         GuestCamera.StateChanged += (state, detail) =>
         {
@@ -111,6 +121,11 @@ public partial class App : Application
 
             GuestCameraState = (state, detail);
             DispatcherQueue?.TryEnqueue(() => GuestCameraStateChanged?.Invoke(state, detail));
+            // Tell the host too, so a failure here shows on the host's Guests card.
+            var report = state is "reconnecting" or "error" && GuestCamera.LastDiagnostics.Length > 0
+                ? $"{detail} | {GuestCameraPublisher.Redact(GuestCamera.LastDiagnostics)}"
+                : GuestCameraPublisher.Redact(detail);
+            _ = RelayInvitations.ReportToHostAsync(state, report);
         };
 
         // Guest side: the host removed us. Host side: a guest left or was removed.
@@ -121,6 +136,7 @@ public partial class App : Application
         };
         RelayInvitations.GuestDeparted += (clientId, why) => DispatcherQueue?.TryEnqueue(async () =>
         {
+            GuestReports.TryRemove(clientId, out _);
             if (Production is { } production)
             {
                 var name = production.LiveGuests.FirstOrDefault(live => live.GuestClientId == clientId)?.DisplayName ?? "A guest";
@@ -247,6 +263,7 @@ public partial class App : Application
             {
                 GuestCameraState = ("error", "No camera or screen was found to share. Choose one under What to share.");
                 DispatcherQueue?.TryEnqueue(() => GuestCameraStateChanged?.Invoke(GuestCameraState.State, GuestCameraState.Detail));
+                _ = RelayInvitations.ReportToHostAsync("error", GuestCameraState.Detail);
                 return;
             }
 
@@ -264,13 +281,14 @@ public partial class App : Application
 
             GuestCamera.Start(grant.PublishUrl, share, capture?.VideoEncoder ?? "h264_nvenc");
         }
-        catch (Exception exception) when (
-            exception is InvalidOperationException or IOException or TimeoutException or FileNotFoundException
-                or ArgumentException or System.ComponentModel.Win32Exception or VortexDQ.Studio.Auth.VortexDQAuthException)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            WriteDebugLog($"guest sending could not start: {exception.Message}");
-            GuestCameraState = ("error", $"Sending could not start: {exception.Message}");
+            // Any failure here (device lookup, screen capture, stopping the preview) must reach the
+            // guest's page and the host, never vanish inside the async event handler.
+            WriteDebugLog($"guest sending could not start: {exception}");
+            GuestCameraState = ("error", $"Sending could not start: {exception.GetType().Name}: {exception.Message}");
             DispatcherQueue?.TryEnqueue(() => GuestCameraStateChanged?.Invoke(GuestCameraState.State, GuestCameraState.Detail));
+            _ = RelayInvitations.ReportToHostAsync("error", GuestCameraPublisher.Redact(GuestCameraState.Detail));
         }
     }
 
@@ -281,6 +299,11 @@ public partial class App : Application
     public static (string State, string Detail) GuestCameraState { get; private set; } = ("stopped", "Not sending to a host.");
 
     public static event Action<string, string>? GuestCameraStateChanged;
+
+    /// <summary>Host side: the latest report from each approved guest (by guest client ID).</summary>
+    public static System.Collections.Concurrent.ConcurrentDictionary<string, (string State, string Detail, DateTimeOffset At)> GuestReports { get; } = new();
+
+    public static event Action? GuestReportsChanged;
 
     /// <summary>
     /// Debug mode (Settings › Quick fixes): the saved "Debug logging" setting. Adds full FFmpeg and

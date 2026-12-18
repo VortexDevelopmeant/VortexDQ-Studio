@@ -64,6 +64,8 @@ public sealed partial class MainPage
         App.RelayInvitations.PendingRequestsChanged += RelayInvitations_PendingRequestsChanged;
         App.RelayInvitations.JoinStatusChanged -= RelayInvitations_JoinStatusChanged;
         App.RelayInvitations.JoinStatusChanged += RelayInvitations_JoinStatusChanged;
+        App.GuestReportsChanged -= OnGuestReportsChanged;
+        App.GuestReportsChanged += OnGuestReportsChanged;
         AttachStudioEvents();
         RenderSection(e.Parameter as string ?? "Studio");
     }
@@ -77,6 +79,7 @@ public sealed partial class MainPage
         App.YouTubeChat.StatusChanged -= YouTubeChatStatusChanged;
         App.RelayInvitations.PendingRequestsChanged -= RelayInvitations_PendingRequestsChanged;
         App.RelayInvitations.JoinStatusChanged -= RelayInvitations_JoinStatusChanged;
+        App.GuestReportsChanged -= OnGuestReportsChanged;
         base.OnNavigatingFrom(e);
     }
 
@@ -1161,6 +1164,9 @@ public sealed partial class MainPage
 
     private void OnRosterChanged(IReadOnlyList<GuestStatus> guests) => DispatcherQueue.TryEnqueue(() => RenderGuests(guests));
 
+    // Already on the UI thread (App raises it through the dispatcher).
+    private void OnGuestReportsChanged() => RenderGuests(App.Production?.Roster.Guests ?? []);
+
     private void OnDirectorDecision(DirectorDecision decision)
     {
         if (!decision.Switched)
@@ -1505,8 +1511,16 @@ public sealed partial class MainPage
                 Value = Math.Clamp(guest.LevelDbfs, -60, 0),
                 Height = 4,
             });
+            // An invited guest's own report beats guessing from this side's read error ("no stream"
+            // only says nothing arrived, not why).
+            var report = App.Production?.LiveGuests.FirstOrDefault(live => string.Equals(live.DisplayName, guest.Name, StringComparison.OrdinalIgnoreCase)) is { } reporting
+                && App.GuestReports.TryGetValue(reporting.GuestClientId, out var reported)
+                    ? reported
+                    : ((string State, string Detail, DateTimeOffset At)?)null;
             var detail = guest.Connection == ParticipantConnection.Connected
                 ? $"{guest.FramesPerSecond:0} fps · audio buffer {guest.AudioBufferedMilliseconds} ms" + (guest.Reconnects > 0 ? $" · {guest.Reconnects} reconnects" : "")
+                : report is { } fromGuest && fromGuest.Detail.Length > 0
+                    ? $"{guest.Name}'s app ({fromGuest.At.ToLocalTime():HH:mm:ss}): {fromGuest.Detail}"
                 : guest.LastError is { Length: > 0 } lastError
                     ? GuestCameraPublisher.Explain(lastError, GuestShareKind.Camera)
                     : "Waiting for the guest's camera.";

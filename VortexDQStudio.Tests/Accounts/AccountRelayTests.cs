@@ -186,6 +186,33 @@ public sealed class AccountRelayTests : IDisposable
         Assert.False(guest.IsGuestSession);
     }
 
+    // 2026-12-18: the host only saw "no stream" while the guest's app failed to start sending; the
+    // guest now reports its own state, and only an approved guest's report reaches the host.
+    [Fact]
+    public async Task AnApprovedGuestsStatusReachesTheHost()
+    {
+        using var host = await SignedInAsync("report-host@example.com");
+        await using var studio = Coordinator();
+        await studio.ConnectWithCredentialsAsync(Endpoint, "studio-report1", token => host.GetRelayTokenAsync("studio-report1", token));
+        var invitation = await studio.CreateAccountInvitationAsync("studio-report1", new Uri(Endpoint),
+            (digest, expires, token) => host.RegisterRelayInviteAsync("studio-report1", digest, expires, token));
+        var requested = Signal<IReadOnlyList<PendingRelayJoin>>(handler => studio.PendingRequestsChanged += handler, requests => requests.Count > 0);
+        var reported = Signal<string>(handler => studio.GuestStatusReported += (id, state, detail) => handler($"{id}|{state}|{detail}"), _ => true);
+        await using var guest = Coordinator();
+        var approved = Signal<string>(handler => guest.JoinStatusChanged += (state, _) => handler(state), state => state == "approved");
+        await guest.JoinWithInviteAsync(invitation.ShareText, "Report Guest", GuestToken);
+
+        // Not approved yet: nothing is sent.
+        await guest.ReportToHostAsync("starting", "too early");
+        await studio.ResolveRequestAsync(Assert.Single(await requested).RequestId, approved: true);
+        await approved;
+
+        await guest.ReportToHostAsync("error", "Screen capture failed\nline two " + new string('x', 400));
+        var report = await reported;
+        Assert.StartsWith($"{guest.ClientId}|error|Screen capture failed line two ", report, StringComparison.Ordinal);
+        Assert.True(report.Split('|')[2].Length <= RelayInvitationCoordinator.MaxGuestStatusLength);
+    }
+
     // 2026-12-18: a guest pressed Request to join again after joining. Each press made a new guest
     // client ID, which ended the working session and was then refused as "invite already used".
     [Fact]
