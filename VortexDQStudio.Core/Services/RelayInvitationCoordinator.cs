@@ -326,6 +326,12 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
     /// <summary>Guest side: the host sent credentials; start publishing the webcam and microphone.</summary>
     public event Action<GuestMediaGrant>? MediaGrantReceived;
 
+    /// <summary>
+    /// Host side: an approved guest reported how sending is going (client ID, state, detail), so
+    /// the host sees the guest's own error instead of only "no stream".
+    /// </summary>
+    public event Action<string, string, string>? GuestStatusReported;
+
     public event Action<string, string>? StatusChanged;
 
     public event Action<IReadOnlyList<PendingRelayJoin>>? PendingRequestsChanged;
@@ -873,6 +879,12 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
             return;
         }
 
+        if (eventName == "guest_status")
+        {
+            HandleGuestStatus(senderClientId, data);
+            return;
+        }
+
         if (eventName == "guest_removed")
         {
             // Only the host that approved this guest can remove it.
@@ -911,6 +923,66 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Guest side: tells the approving host how sending is going ("starting", "live",
+    /// "reconnecting", "error", ...). Best effort: a failed report never affects sending.
+    /// </summary>
+    public async Task ReportToHostAsync(string state, string detail, CancellationToken cancellationToken = default)
+    {
+        string? host;
+        lock (_chatLock)
+        {
+            host = _chatHostClientId;
+        }
+
+        if (!IsGuestSession || host is null || !_client.IsConnected)
+        {
+            return;
+        }
+
+        try
+        {
+            await _client.SendControlAsync(host, new
+            {
+                @event = "guest_status",
+                state = CleanStatus(state, 20),
+                detail = CleanStatus(detail, MaxGuestStatusLength),
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Reporting is diagnostics only.
+        }
+    }
+
+    public const int MaxGuestStatusLength = 300;
+
+    private static string CleanStatus(string text, int max)
+    {
+        var clean = new string((text ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
+        return clean.Length <= max ? clean : clean[..(max - 1)] + "…";
+    }
+
+    private void HandleGuestStatus(string senderClientId, JsonElement data)
+    {
+        // Only guests this host approved may report.
+        lock (_chatLock)
+        {
+            if (!_chatPeers.ContainsKey(senderClientId) || _chatHostClientId is not null)
+            {
+                return;
+            }
+        }
+
+        if (!TryGetString(data, "state", out var state) || !Regex.IsMatch(state, "^[a-z_]{1,20}$", RegexOptions.CultureInvariant))
+        {
+            return;
+        }
+
+        var detail = TryGetString(data, "detail", out var text) ? CleanStatus(text, MaxGuestStatusLength) : "";
+        GuestStatusReported?.Invoke(senderClientId, state, detail);
+    }
+
     private void HandleMediaGrant(string senderClientId, JsonElement data)
     {
         // Only the host that approved this guest may tell it where to send its camera.
@@ -931,6 +1003,7 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
             || !TryGetString(data, "publish_token", out var token)
             || token.Length is < 16 or > 2048)
         {
+            _ = ReportToHostAsync("error", "Got the approval, but the send details from the host were not valid.");
             return;
         }
 
