@@ -29,6 +29,35 @@ public sealed class GuestPublisherTests
         Assert.Contains(arguments, argument => argument.Contains("split=2[v][p]", StringComparison.Ordinal));
     }
 
+    // 2026-12-18: a guest's "Intel® Smart Sound" microphone was saved as "IntelÂ® Smart Sound"
+    // (FFmpeg's UTF-8 read with the ANSI code page), and FFmpeg could not open that name.
+    [Theory]
+    [InlineData("Microphone Array (IntelÂ® Smart Sound Technology for Digital Microphones)")]
+    [InlineData("Microphone Array (IntelÃ‚Â® Smart Sound Technology for Digital Microphones)")]
+    [InlineData("microphone array (intel® smart sound technology for digital microphones)")]
+    public void AGarbledOrRecasedDeviceNameFindsTheRealDevice(string saved)
+    {
+        string[] present = ["Headset (Arctis 7)", "Microphone Array (Intel® Smart Sound Technology for Digital Microphones)"];
+        Assert.Equal(present[1], FfmpegService.MatchDevice(saved, present));
+    }
+
+    [Fact]
+    public void AnUnknownDeviceMatchesNothing()
+    {
+        Assert.Null(FfmpegService.MatchDevice("USB Microphone", ["Headset (Arctis 7)"]));
+        Assert.Null(FfmpegService.MatchDevice("®®", ["Headset (Arctis 7)"]));
+        Assert.Null(FfmpegService.MatchDevice(null, ["Headset (Arctis 7)"]));
+        Assert.Equal("Headset (Arctis 7)", FfmpegService.MatchDevice("Headset (Arctis 7)", ["Headset (Arctis 7)"]));
+    }
+
+    [Theory]
+    [InlineData("[dshow @ 0x1] Could not find audio only device with name [Mic] among source devices of type audio.", true)]
+    [InlineData("[in#1 @ 0x1] Error opening input: I/O error\nError opening input file audio=Mic.", true)]
+    [InlineData("[dshow @ 0x1] Could not run graph (sometimes caused by a device already in use by other application)\nvideo=Cam: I/O error", false)]
+    [InlineData("[media server]: Error opening output: I/O error", false)]
+    public void MicrophoneFailuresAreToldApartFromOthers(string ffmpeg, bool microphone) =>
+        Assert.Equal(microphone, GuestCameraPublisher.MicrophoneFailed(ffmpeg));
+
     [Fact]
     public void ACameraShareNeedsACamera() =>
         Assert.Throws<ArgumentException>(() => new GuestCameraPublisher().Start("srt://host:8890", new GuestShare(GuestShareKind.Camera, null, null)));
