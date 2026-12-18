@@ -236,17 +236,48 @@ public partial class App : Application
         var capture = Configuration?.Capture;
         try
         {
-            var share = choice;
-            if (share is null)
+            // Saved names can be stale (unplugged) or garbled (saved before 1.0.5.6, when device
+            // lists were decoded wrongly), so check them against what is plugged in now.
+            CaptureDevices? present = null;
+            try
             {
-                var webcam = capture?.WebcamDevice;
-                var microphone = capture?.MicrophoneDevice;
-                if (string.IsNullOrWhiteSpace(webcam) || string.IsNullOrWhiteSpace(microphone))
+                present = await FfmpegService.ListDirectShowDevicesAsync();
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException or TimeoutException
+                or FileNotFoundException or System.ComponentModel.Win32Exception)
+            {
+                WriteDebugLog($"guest: could not list devices: {exception.Message}");
+            }
+
+            string? Resolve(string? wanted, IReadOnlyList<string>? available, string kind)
+            {
+                if (available is null)
                 {
-                    var devices = await FfmpegService.ListDirectShowDevicesAsync();
-                    webcam = string.IsNullOrWhiteSpace(webcam) ? devices.Video.FirstOrDefault() : webcam;
-                    microphone = string.IsNullOrWhiteSpace(microphone) ? devices.Audio.FirstOrDefault() : microphone;
+                    return string.IsNullOrWhiteSpace(wanted) ? null : wanted;
                 }
+
+                var found = FfmpegService.MatchDevice(wanted, available) ?? available.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(wanted) && !string.Equals(found, wanted, StringComparison.Ordinal))
+                {
+                    WriteDebugLog($"guest: {kind} \"{wanted}\" not found as saved; using \"{found ?? "none"}\"");
+                }
+
+                return found;
+            }
+
+            var share = choice;
+            if (share is not null)
+            {
+                share = share with
+                {
+                    WebcamDevice = share.Kind == GuestShareKind.Camera ? Resolve(share.WebcamDevice, present?.Video, "camera") ?? share.WebcamDevice : null,
+                    MicrophoneDevice = string.IsNullOrWhiteSpace(share.MicrophoneDevice) ? null : Resolve(share.MicrophoneDevice, present?.Audio, "microphone"),
+                };
+            }
+            else
+            {
+                var webcam = Resolve(capture?.WebcamDevice, present?.Video, "camera");
+                var microphone = Resolve(capture?.MicrophoneDevice, present?.Audio, "microphone");
 
                 share = !string.IsNullOrWhiteSpace(webcam)
                     ? GuestShare.Camera(webcam, microphone)

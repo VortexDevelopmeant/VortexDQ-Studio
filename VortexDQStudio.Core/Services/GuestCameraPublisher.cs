@@ -157,6 +157,7 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
             RedirectStandardError = true,
             RedirectStandardOutput = true,
             CreateNoWindow = true,
+            StandardErrorEncoding = System.Text.Encoding.UTF8, // FFmpeg's messages are UTF-8
         };
         void Add(params string[] values)
         {
@@ -259,6 +260,13 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
         return string.IsNullOrEmpty(last) ? "Sending stopped unexpectedly." : $"Sending stopped: {last}";
     }
 
+    /// <summary>True when FFmpeg's output says the microphone (audio device) could not be opened.</summary>
+    internal static bool MicrophoneFailed(string diagnostics) =>
+        diagnostics.Contains("Could not find audio only device", StringComparison.OrdinalIgnoreCase)
+        || diagnostics.Split('\n').Any(line => line.Contains("audio=", StringComparison.Ordinal)
+            && (line.Contains("Could not run graph", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("Error opening input", StringComparison.OrdinalIgnoreCase)));
+
     public static string Redact(string text) =>
         Regex.Replace(text ?? "", @"srt://\S+", "[media server]");
 
@@ -321,6 +329,17 @@ public sealed class GuestCameraPublisher : IAsyncDisposable
 
             var diagnostics = Redact(await errors.ConfigureAwait(false));
             LastDiagnostics = diagnostics.Length > 4000 ? diagnostics[^4000..] : diagnostics;
+
+            // A microphone that cannot be opened must not keep the picture off the show: send
+            // without sound (silence) and say so, instead of retrying the same device forever.
+            if (share.MicrophoneDevice is { Length: > 0 } microphone && MicrophoneFailed(diagnostics))
+            {
+                share = share with { MicrophoneDevice = null };
+                failures = 0;
+                StateChanged?.Invoke("reconnecting", $"Your microphone \"{microphone}\" could not be opened, so your {what} is being sent without sound. Pick another microphone under What to share.");
+                continue;
+            }
+
             failures = started.Elapsed > TimeSpan.FromSeconds(30) ? 1 : failures + 1;
             if (encoder == "h264_nvenc" && failures == 2)
             {

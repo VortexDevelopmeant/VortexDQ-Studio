@@ -228,6 +228,30 @@ public static partial class FfmpegService
         return null;
     }
 
+    /// <summary>
+    /// The device in <paramref name="available"/> that <paramref name="wanted"/> names: the exact
+    /// name, else the same name ignoring case and every non-ASCII character. The second rule finds
+    /// the real device for a name saved while device lists were decoded wrongly ("IntelÂ®" for
+    /// "Intel®"). Null when nothing matches.
+    /// </summary>
+    public static string? MatchDevice(string? wanted, IReadOnlyList<string> available)
+    {
+        if (string.IsNullOrWhiteSpace(wanted))
+        {
+            return null;
+        }
+
+        if (available.FirstOrDefault(device => string.Equals(device, wanted, StringComparison.Ordinal)) is { } exact)
+        {
+            return exact;
+        }
+
+        static string Key(string name) =>
+            new(name.Where(c => c < 128 && !char.IsWhiteSpace(c)).Select(char.ToLowerInvariant).ToArray());
+        var key = Key(wanted);
+        return key.Length == 0 ? null : available.FirstOrDefault(device => Key(device) == key);
+    }
+
     public static async Task<CaptureDevices> ListDirectShowDevicesAsync(
         string? executable = null,
         CancellationToken cancellationToken = default)
@@ -397,12 +421,17 @@ public static partial class FfmpegService
         string operation,
         CancellationToken cancellationToken)
     {
+        // FFmpeg writes UTF-8 on Windows. Without saying so, .NET decodes it with the ANSI code
+        // page and a device such as "Intel® Smart Sound" comes back as "IntelÂ® Smart Sound",
+        // a name FFmpeg then cannot open (2026-12-18, a guest's microphone).
         var startInfo = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+            StandardErrorEncoding = System.Text.Encoding.UTF8,
         };
         foreach (var argument in arguments)
         {
