@@ -186,6 +186,35 @@ public sealed class AccountRelayTests : IDisposable
         Assert.False(guest.IsGuestSession);
     }
 
+    // 2026-12-18: a guest pressed Request to join again after joining. Each press made a new guest
+    // client ID, which ended the working session and was then refused as "invite already used".
+    [Fact]
+    public async Task JoiningTheSameInviteAgainKeepsTheSessionAndRejoinsWithTheSameId()
+    {
+        using var host = await SignedInAsync("rejoin-host@example.com");
+        await using var studio = Coordinator();
+        await studio.ConnectWithCredentialsAsync(Endpoint, "studio-rejoin1", token => host.GetRelayTokenAsync("studio-rejoin1", token));
+        var invitation = await studio.CreateAccountInvitationAsync("studio-rejoin1", new Uri(Endpoint),
+            (digest, expires, token) => host.RegisterRelayInviteAsync("studio-rejoin1", digest, expires, token));
+        await using var guest = Coordinator();
+        await guest.JoinWithInviteAsync(invitation.ShareText, "Rejoin Guest", GuestToken);
+        var firstId = guest.ClientId;
+        Assert.True(guest.IsInShow(invitation.ShareText));
+
+        // A second press while waiting for approval changes nothing.
+        await guest.JoinWithInviteAsync(invitation.ShareText, "Rejoin Guest", GuestToken);
+        Assert.True(guest.IsConnected);
+        Assert.Equal(firstId, guest.ClientId);
+
+        // After leaving, the same invite joins again under the same guest ID, which the service accepts.
+        await guest.LeaveShowAsync();
+        Assert.False(guest.IsInShow(invitation.ShareText));
+        await guest.JoinWithInviteAsync(invitation.ShareText, "Rejoin Guest", GuestToken);
+        Assert.True(guest.IsConnected);
+        Assert.Equal(firstId, guest.ClientId);
+        Assert.True(guest.IsInShow(invitation.ShareText));
+    }
+
     [Fact]
     public async Task TheRelayRefusesTokensItDidNotIssue()
     {

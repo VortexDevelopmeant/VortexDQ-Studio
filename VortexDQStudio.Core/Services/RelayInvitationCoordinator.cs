@@ -293,6 +293,12 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
     private string? _pendingChatHostClientId;
     private string _localDisplayName = "Guest";
     private string _joinStatus = "Connect to the relay, then request to join.";
+    private string _joinState = "";
+    // Guest side: the invite code last joined with and the guest client ID used for it. The
+    // account service ties an invite to the first guest client ID that redeems it, so a retry
+    // with the same invite must reuse that ID or the service refuses it as "already used".
+    private string? _guestInviteCode;
+    private string? _guestInviteClientId;
 
     public RelayInvitationCoordinator(RelayInvitationManager? invitations = null, RelayControlClient? client = null)
     {
@@ -335,6 +341,29 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
     public string ClientId => _client.ClientId;
 
     public string JoinStatus => _joinStatus;
+
+    /// <summary>
+    /// True when this computer is connected as a guest with this invite and the join is waiting
+    /// for, or has, the host's approval. Joining again would only end that session.
+    /// </summary>
+    public bool IsInShow(string shareText)
+    {
+        RelayInvite invite;
+        try
+        {
+            invite = RelayInvitationManager.ParseInvite(shareText);
+        }
+        catch (InvalidDataException)
+        {
+            return false;
+        }
+
+        return IsGuestSession
+            && _client.IsConnected
+            && string.Equals(_guestInviteCode, invite.Code, StringComparison.Ordinal)
+            && string.Equals(_client.ClientId, _guestInviteClientId, StringComparison.Ordinal)
+            && (_joinState is "pending" or "approved");
+    }
 
     public bool IsConnected => _client.IsConnected;
 
@@ -427,9 +456,11 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
     }
 
     /// <summary>
-    /// Guest side of a version 2 invite: gets a relay token with the invite (a fresh guest client
-    /// ID each time, so a studio's own ID is never reused), connects to the invite's relay and
-    /// asks the host to approve.
+    /// Guest side of a version 2 invite: gets a relay token with the invite, connects to the
+    /// invite's relay and asks the host to approve. A guest client ID is made once per invite (so
+    /// a studio's own ID is never reused) and reused when the same invite is joined again, which
+    /// the account service requires. Joining an invite this computer is already in, while that
+    /// session is still connected and not ended, changes nothing.
     /// </summary>
     public async Task JoinWithInviteAsync(
         string shareText,
@@ -450,7 +481,18 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
             throw new InvalidDataException("Enter a display name of 1–80 characters.");
         }
 
-        var guestClientId = "guest-" + Guid.NewGuid().ToString("N");
+        if (IsInShow(shareText))
+        {
+            return;
+        }
+
+        if (!string.Equals(_guestInviteCode, invite.Code, StringComparison.Ordinal) || _guestInviteClientId is null)
+        {
+            _guestInviteCode = invite.Code;
+            _guestInviteClientId = "guest-" + Guid.NewGuid().ToString("N");
+        }
+
+        var guestClientId = _guestInviteClientId;
         var service = AccountRelay.ServiceFor(invite.RelayEndpoint);
         IsGuestSession = true;
         await ConnectWithCredentialsAsync(
@@ -1137,6 +1179,7 @@ public sealed class RelayInvitationCoordinator : IAsyncDisposable
     private void SetJoinStatus(string state, string detail)
     {
         _joinStatus = detail;
+        _joinState = state;
         JoinStatusChanged?.Invoke(state, detail);
     }
 

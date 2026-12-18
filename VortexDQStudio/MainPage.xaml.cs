@@ -204,6 +204,8 @@ public sealed partial class MainPage : Page
     {
         App.DispatcherQueue.TryEnqueue(() =>
         {
+            // Pending or approved locks the join button; leaving, removal or an error frees it again.
+            UpdateGuestJoinState();
             if (_relayJoinStatusText is not null)
             {
                 _relayJoinStatusText.Text = detail;
@@ -1938,7 +1940,7 @@ public sealed partial class MainPage : Page
         else
         {
             accountPanel.Children.Add(Body(
-                "Sign in to your VortexDQ account under Settings › Accounts, then select Connect — no token to paste. Or choose “Another relay” below and paste a token."));
+                "Sign in to your VortexDQ account under Settings › Accounts, then select Connect. No token to paste. Or choose “Another relay” below and paste a token."));
             var openAccounts = ActionButton("Sign in", null);
             openAccounts.Click += (_, _) => ((MainWindow)App.Window).NavigateToSettingsSection("Accounts");
             accountPanel.Children.Add(openAccounts);
@@ -2490,6 +2492,15 @@ public sealed partial class MainPage : Page
 
         if (invitation.RelayEndpoint is not null)
         {
+            // Already in this show (waiting or approved): joining again would end that session.
+            if (App.RelayInvitations.IsInShow(inviteText))
+            {
+                _requestJoinButton.Content = "Joined";
+                _relayJoinStatusText.Text = App.RelayInvitations.JoinStatus;
+                return;
+            }
+
+            _requestJoinButton.Content = "Request to join";
             if (App.RelayInvitations.IsConnected
                 && string.Equals(invitation.HostClientId, App.RelayInvitations.ClientId, StringComparison.Ordinal))
             {
